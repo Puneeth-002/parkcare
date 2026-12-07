@@ -9,6 +9,7 @@ create table if not exists public.complaints (
   description text not null check (char_length(description) between 1 and 500),
   status text not null default 'Open' check (status in ('Open','In progress','Resolved')),
   photo_path text,
+  resolved_photo_path text,
   latitude double precision,
   longitude double precision,
   geo_accuracy double precision,
@@ -17,6 +18,7 @@ create table if not exists public.complaints (
 );
 
 alter table public.complaints add column if not exists photo_path text;
+alter table public.complaints add column if not exists resolved_photo_path text;
 alter table public.complaints add column if not exists latitude double precision;
 alter table public.complaints add column if not exists longitude double precision;
 alter table public.complaints add column if not exists geo_accuracy double precision;
@@ -75,7 +77,7 @@ alter table public.admin_users enable row level security;
 
 revoke all on public.complaints, public.complaint_contacts, public.admin_users from anon, authenticated;
 grant select, insert on public.complaints to anon, authenticated;
-grant update on public.complaints to authenticated;
+grant update, delete on public.complaints to authenticated;
 grant insert on public.complaint_contacts to anon, authenticated;
 grant select on public.complaint_contacts to authenticated;
 
@@ -89,6 +91,10 @@ drop policy if exists "Admins can update complaints" on public.complaints;
 create policy "Admins can update complaints"
   on public.complaints for update to authenticated
   using ((select public.is_admin())) with check ((select public.is_admin()));
+drop policy if exists "Admins can delete complaints" on public.complaints;
+create policy "Admins can delete complaints"
+  on public.complaints for delete to authenticated
+  using ((select public.is_admin()));
 
 drop policy if exists "Visitors can submit contact for a complaint" on public.complaint_contacts;
 create policy "Visitors can submit contact for a complaint"
@@ -110,4 +116,8 @@ create policy "Anyone can upload complaint photos"
 drop policy if exists "Only admins can read complaint photos" on storage.objects;
 create policy "Only admins can read complaint photos"
   on storage.objects for select to authenticated
+  using (bucket_id = 'complaint-photos' and (select public.is_admin()));
+drop policy if exists "Only admins can delete complaint photos" on storage.objects;
+create policy "Only admins can delete complaint photos"
+  on storage.objects for delete to authenticated
   using (bucket_id = 'complaint-photos' and (select public.is_admin()));

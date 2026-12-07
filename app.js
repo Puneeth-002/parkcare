@@ -723,7 +723,15 @@
   const headerSignOut = document.querySelector('#header-admin-logout');
   const signOutButtons = [headerSignOut, document.querySelector('#admin-logout')];
   const issuePanel = document.querySelector('#issue');
+  const reportsSection = document.querySelector('#reports');
   const reportLink = document.querySelector('a[href="#issue"]');
+
+  function showToast(message) {
+    const toast = document.querySelector('#toast');
+    toast.textContent = message;
+    toast.classList.add('show');
+    setTimeout(() => toast.classList.remove('show'), 4500);
+  }
 
   function setAdminSession(session) {
     adminSession = session;
@@ -732,18 +740,28 @@
     adminLogin.hidden = signedIn;
     headerSignOut.hidden = !signedIn;
     issuePanel.hidden = signedIn;
+    if (reportsSection) reportsSection.hidden = signedIn;
     reportLink.hidden = signedIn;
     issuePanel.parentElement.classList.toggle('admin-board', signedIn);
   }
   let supportsGeoColumns = true;
+  let supportsResolvedPhotoColumn = true;
   reports = [];
   render();
   updateStats();
 
-  function isMissingGeoColumnError(error) {
+  function isMissingColumnError(error, names) {
     if (!error) return false;
     const msg = String(error.message || '').toLowerCase();
-    return error.code === '42703' || error.code === 'PGRST204' || msg.includes('latitude') || msg.includes('longitude') || msg.includes('geo_accuracy') || msg.includes('photo_captured_at');
+    return error.code === '42703' || error.code === 'PGRST204' || names.some(name => msg.includes(name));
+  }
+
+  function isMissingGeoColumnError(error) {
+    return isMissingColumnError(error, ['latitude', 'longitude', 'geo_accuracy', 'photo_captured_at']);
+  }
+
+  function isMissingResolvedPhotoError(error) {
+    return isMissingColumnError(error, ['resolved_photo_path']);
   }
 
   function updateStats() {
@@ -759,17 +777,19 @@
   }
 
   async function loadReports() {
-    async function fetchAll(withGeo) {
+    async function fetchAll(withGeo, withResolvedPhoto) {
       const rows = [];
       let error = null;
-      const publicCols = withGeo
-        ? 'id,title,park,location,category,description,status,created_at,latitude,longitude,geo_accuracy,photo_captured_at'
-        : 'id,title,park,location,category,description,status,created_at';
-      const adminCols = withGeo
-        ? 'id,title,park,location,category,description,status,created_at,latitude,longitude,geo_accuracy,photo_captured_at,photo_path,complaint_contacts(email)'
-        : 'id,title,park,location,category,description,status,created_at,photo_path,complaint_contacts(email)';
+      const cols = ['id', 'title', 'park', 'location', 'category', 'description', 'status', 'created_at'];
+      if (withGeo) cols.push('latitude', 'longitude', 'geo_accuracy', 'photo_captured_at');
+      if (adminSession) {
+        cols.push('photo_path');
+        if (withResolvedPhoto) cols.push('resolved_photo_path');
+        cols.push('complaint_contacts(email)');
+      }
+      const selectCols = cols.join(',');
       for (let offset = 0; ; offset += 1000) {
-        const query = client.from('complaints').select(adminSession ? adminCols : publicCols).order('created_at', { ascending: false });
+        const query = client.from('complaints').select(selectCols).order('created_at', { ascending: false });
         const page = await query.range(offset, offset + 999);
         if (page.error) { error = page.error; break; }
         rows.push(...(page.data || []));
@@ -778,10 +798,14 @@
       return { rows, error };
     }
 
-    let { rows, error } = await fetchAll(supportsGeoColumns);
+    let { rows, error } = await fetchAll(supportsGeoColumns, supportsResolvedPhotoColumn);
+    if (error && supportsResolvedPhotoColumn && isMissingResolvedPhotoError(error)) {
+      supportsResolvedPhotoColumn = false;
+      ({ rows, error } = await fetchAll(supportsGeoColumns, false));
+    }
     if (error && supportsGeoColumns && isMissingGeoColumnError(error)) {
       supportsGeoColumns = false;
-      ({ rows, error } = await fetchAll(false));
+      ({ rows, error } = await fetchAll(false, supportsResolvedPhotoColumn));
     }
     if (error) {
       document.querySelector('#report-list').innerHTML = '<div class="empty">Could not load shared reports. Check the Supabase setup.</div>';
@@ -801,16 +825,24 @@
     document.querySelector('#admin-count').textContent = `${reports.length} ${reports.length === 1 ? 'complaint' : 'complaints'}`;
     document.querySelector('#admin-list').innerHTML = reports.length ? (await Promise.all(reports.map(async r => {
       const contact = Array.isArray(r.complaint_contacts) ? r.complaint_contacts[0] : r.complaint_contacts;
-      let photo = '';
+      const photoLinks = [];
       if (r.photo_path) {
         const { data } = await client.storage.from('complaint-photos').createSignedUrl(r.photo_path, 3600);
-        if (data?.signedUrl) photo = `<p><a href="${esc(data.signedUrl)}" target="_blank" rel="noopener">View live geo-tagged photo</a></p>`;
+        if (data?.signedUrl) photoLinks.push(`<a href="${esc(data.signedUrl)}" target="_blank" rel="noopener">View live geo-tagged photo</a>`);
       }
+      if (r.resolved_photo_path) {
+        const { data } = await client.storage.from('complaint-photos').createSignedUrl(r.resolved_photo_path, 3600);
+        if (data?.signedUrl) photoLinks.push(`<a href="${esc(data.signedUrl)}" target="_blank" rel="noopener">View completion photo</a>`);
+      }
+      const photoHtml = photoLinks.length ? `<div class="admin-photo-links">${photoLinks.join('')}</div>` : '';
       const hasGeo = typeof r.latitude === 'number' && typeof r.longitude === 'number' && Number.isFinite(r.latitude) && Number.isFinite(r.longitude);
       const geoInfo = hasGeo
         ? `<p><a class="admin-geo-link" href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(r.latitude.toFixed(6))}&mlon=${encodeURIComponent(r.longitude.toFixed(6))}#map=17/${encodeURIComponent(r.latitude.toFixed(6))}/${encodeURIComponent(r.longitude.toFixed(6))}" target="_blank" rel="noopener">GPS: ${esc(formatCoords(r.latitude, r.longitude))}</a>${Number.isFinite(r.geo_accuracy) ? ` (±${Math.round(r.geo_accuracy)} m)` : ''}</p>`
         : '';
-      return `<article class="admin-report"><div><strong>${esc(r.title)}</strong><p>${esc(r.park)}${r.location ? ' · ' + esc(r.location) : ''} · ${esc(r.category)} · ${esc(r.date)}</p><p>${esc(r.description)}</p>${geoInfo}<small>Reporter email: ${contact?.email ? esc(contact.email) : 'Not provided'}</small>${photo}</div><label><span class="sr-only">Update status for ${esc(r.title)}</span><select data-report-id="${esc(r.id)}" aria-label="Update status for ${esc(r.title)}"><option ${r.status === 'Open' ? 'selected' : ''}>Open</option><option ${r.status === 'In progress' ? 'selected' : ''}>In progress</option><option ${r.status === 'Resolved' ? 'selected' : ''}>Resolved</option></select></label></article>`;
+      const resolvedTools = r.status === 'Resolved'
+        ? `<div class="admin-resolved-tools"><label class="admin-upload-btn"><input type="file" accept="image/jpeg,image/png,image/webp" data-resolved-photo-for="${esc(r.id)}" hidden><span class="admin-upload-label">${r.resolved_photo_path ? 'Replace completion photo' : 'Upload completion photo'}</span></label><button type="button" class="admin-delete-btn" data-delete-report-id="${esc(r.id)}">Delete issue</button></div>`
+        : '';
+      return `<article class="admin-report"><div><strong>${esc(r.title)}</strong><p>${esc(r.park)}${r.location ? ' · ' + esc(r.location) : ''} · ${esc(r.category)} · ${esc(r.date)}</p><p>${esc(r.description)}</p>${geoInfo}<small>Reporter email: ${contact?.email ? esc(contact.email) : 'Not provided'}</small>${photoHtml}${resolvedTools}</div><div class="admin-controls"><label><span class="sr-only">Update status for ${esc(r.title)}</span><select data-report-id="${esc(r.id)}" aria-label="Update status for ${esc(r.title)}"><option ${r.status === 'Open' ? 'selected' : ''}>Open</option><option ${r.status === 'In progress' ? 'selected' : ''}>In progress</option><option ${r.status === 'Resolved' ? 'selected' : ''}>Resolved</option></select></label></div></article>`;
     }))).join('') : '<div class="empty">No complaints have been submitted yet.</div>';
   }
 
@@ -986,15 +1018,98 @@
 
   document.querySelector('#admin-list').addEventListener('change', async event => {
     const select = event.target.closest('select[data-report-id]');
-    if (!select || !adminSession) return;
-    select.disabled = true;
-    const { error } = await client.from('complaints').update({ status: select.value }).eq('id', select.dataset.reportId);
-    if (error) {
-      window.alert('The status could not be updated. Please try again.');
-      select.disabled = false;
-    } else {
-      await loadReports();
+    if (select && adminSession) {
+      select.disabled = true;
+      const nextStatus = select.value;
+      const { error } = await client.from('complaints').update({ status: nextStatus }).eq('id', select.dataset.reportId);
+      if (error) {
+        window.alert('The status could not be updated. Please try again.');
+        select.disabled = false;
+      } else {
+        await loadReports();
+        showToast(`Status updated to ${nextStatus}.`);
+      }
+      return;
     }
+
+    const fileInput = event.target.closest('input[data-resolved-photo-for]');
+    if (fileInput && adminSession) {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+        fileInput.value = '';
+        window.alert('Choose a JPG, PNG, or WebP image up to 5 MB.');
+        return;
+      }
+      const reportId = fileInput.dataset.resolvedPhotoFor;
+      const label = fileInput.closest('.admin-upload-btn');
+      const labelText = label ? label.querySelector('.admin-upload-label') : null;
+      const existingReport = reports.find(r => r.id === reportId);
+      const prevText = labelText ? labelText.textContent : '';
+      if (label) label.classList.add('disabled');
+      if (labelText) labelText.textContent = 'Uploading…';
+      fileInput.disabled = true;
+
+      const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.type];
+      const path = `${crypto.randomUUID()}.${extension}`;
+      const uploaded = await client.storage.from('complaint-photos').upload(path, file, { contentType: file.type, upsert: false });
+      if (uploaded.error) {
+        window.alert('Could not upload the completion photo. Please try again.');
+        if (label) label.classList.remove('disabled');
+        if (labelText) labelText.textContent = prevText;
+        fileInput.disabled = false;
+        fileInput.value = '';
+        return;
+      }
+
+      const { error } = await client.from('complaints').update({ resolved_photo_path: path }).eq('id', reportId);
+      if (error) {
+        await client.storage.from('complaint-photos').remove([path]);
+        const msg = isMissingResolvedPhotoError(error)
+          ? 'Database column missing. Run the updated supabase-setup.sql in Supabase SQL Editor to enable completion photos.'
+          : 'The completion photo could not be attached. Please try again.';
+        window.alert(msg);
+        if (label) label.classList.remove('disabled');
+        if (labelText) labelText.textContent = prevText;
+        fileInput.disabled = false;
+        fileInput.value = '';
+      } else {
+        if (existingReport?.resolved_photo_path && existingReport.resolved_photo_path !== path) {
+          await client.storage.from('complaint-photos').remove([existingReport.resolved_photo_path]);
+        }
+        supportsResolvedPhotoColumn = true;
+        await loadReports();
+        showToast('Completion photo uploaded!');
+      }
+    }
+  });
+
+  document.querySelector('#admin-list').addEventListener('click', async event => {
+    const deleteBtn = event.target.closest('button[data-delete-report-id]');
+    if (!deleteBtn || !adminSession) return;
+    const reportId = deleteBtn.dataset.deleteReportId;
+    const target = reports.find(r => r.id === reportId);
+    if (!target || target.status !== 'Resolved') return;
+    if (!window.confirm(`Delete resolved issue "${target.title}" permanently? This cannot be undone.`)) return;
+
+    deleteBtn.disabled = true;
+    const prevLabel = deleteBtn.textContent;
+    deleteBtn.textContent = 'Deleting…';
+
+    const { data, error } = await client.from('complaints').delete().eq('id', reportId).select('id');
+    if (error || !data || !data.length) {
+      window.alert('Could not delete the issue. Make sure you have run the updated supabase-setup.sql in Supabase SQL Editor to allow admin deletes.');
+      deleteBtn.disabled = false;
+      deleteBtn.textContent = prevLabel;
+      return;
+    }
+
+    const storagePaths = [target.photo_path, target.resolved_photo_path].filter(Boolean);
+    if (storagePaths.length) {
+      await client.storage.from('complaint-photos').remove(storagePaths);
+    }
+    await loadReports();
+    showToast('Resolved issue deleted.');
   });
 
   async function signOutAdmin() {
