@@ -155,7 +155,7 @@
     document.querySelector('#report-form').addEventListener('submit',e=>{e.preventDefault();const f=new FormData(e.currentTarget);const captured=window.parkCareLiveCamera?window.parkCareLiveCamera.getCaptured():null;const entry={title:f.get('title').trim(),park:f.get('park').trim(),category:f.get('category'),location:f.get('location').trim(),description:f.get('description').trim(),status:'Open',date:'Just now'};if(captured&&captured.geo){entry.latitude=captured.geo.latitude;entry.longitude=captured.geo.longitude;entry.geo_accuracy=captured.geo.accuracy;entry.photo_captured_at=captured.geo.capturedAt;}reports.unshift(entry);localStorage.setItem('parkside-reports',JSON.stringify(reports.slice(seed.length)));e.currentTarget.reset();if(window.parkCareLiveCamera)window.parkCareLiveCamera.clear();document.querySelector('#filter-status').value='all';document.querySelector('#filter-category').value='all';document.querySelector('#search').value='';render();const toast=document.querySelector('#toast');toast.textContent='Your report has been added. Thanks for caring for your park!';toast.classList.add('show');setTimeout(()=>toast.classList.remove('show'),3500);document.querySelector('#reports').scrollIntoView({behavior:'smooth'});});
     render();
   </script>
-  <script src="supabase-config.js"></script>
+  <script src="supabase-config.js?v=2"></script>
   <script src="app.js?v=admin-resolved-tools-2"></script>
 </body>
 </html>
