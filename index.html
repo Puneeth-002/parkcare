@@ -23,9 +23,11 @@
     .camera-stage.visible{display:block}
     .camera-viewport{position:relative;width:100%;aspect-ratio:4/3;background:#0e1913;overflow:hidden}
     .camera-viewport video{width:100%;height:100%;object-fit:cover;display:block}
-    .camera-gps-pill,.camera-time-pill{position:absolute;top:9px;background:rgba(15,29,21,.78);color:#f3f7f2;backdrop-filter:blur(6px);padding:5px 9px;border-radius:999px;font-size:10px;font-weight:600;display:inline-flex;align-items:center;gap:6px;max-width:calc(100% - 18px)}
-    .camera-gps-pill{left:9px}
-    .camera-time-pill{right:9px;font-variant-numeric:tabular-nums}
+    .camera-hud-top{position:absolute;top:0;left:0;right:0;padding:9px;display:flex;justify-content:space-between;align-items:flex-start;gap:6px;pointer-events:none}
+    .camera-gps-pill,.camera-time-pill{background:rgba(15,29,21,.78);color:#f3f7f2;backdrop-filter:blur(6px);padding:5px 9px;border-radius:999px;font-size:10px;font-weight:600;display:inline-flex;align-items:center;gap:6px;min-width:0}
+    .camera-gps-pill{flex:0 1 auto;max-width:72%}
+    #camera-gps-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .camera-time-pill{flex-shrink:0;font-variant-numeric:tabular-nums;white-space:nowrap}
     .gps-dot{width:7px;height:7px;border-radius:50%;background:#e3a84f;flex-shrink:0}
     .gps-dot.locked{background:#52d17c}
     .gps-dot.error{background:#e66b5b}
@@ -43,6 +45,7 @@
     .photo-preview img{width:76px;height:58px;object-fit:cover;border-radius:7px;border:1px solid var(--line);flex-shrink:0}
     .photo-preview-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
     .photo-preview-meta strong{color:var(--ink);font-size:11px}
+    .photo-location-name{color:var(--green-dark);font-size:11px;font-weight:700;word-break:break-word}
     .photo-geo-meta{color:#4e6355;word-break:break-word}
     .photo-preview-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
     .mini-btn{border:1px solid var(--line);background:#fff;color:var(--green);border-radius:6px;padding:4px 8px;font-size:10px;font-weight:700}
@@ -94,8 +97,10 @@
             <div class="camera-stage" id="camera-stage" aria-live="polite">
               <div class="camera-viewport">
                 <video id="camera-video" autoplay playsinline muted></video>
-                <div class="camera-gps-pill" id="camera-gps-pill"><span class="gps-dot" id="camera-gps-dot"></span><span id="camera-gps-text">Acquiring live GPS…</span></div>
-                <div class="camera-time-pill" id="camera-time-text"></div>
+                <div class="camera-hud-top">
+                  <div class="camera-gps-pill" id="camera-gps-pill"><span class="gps-dot" id="camera-gps-dot"></span><span id="camera-gps-text">Acquiring live GPS…</span></div>
+                  <div class="camera-time-pill" id="camera-time-text"></div>
+                </div>
               </div>
               <div class="camera-actions">
                 <button type="button" class="camera-capture-btn" id="capture-photo" disabled>Capture geo-tag photo</button>
@@ -112,6 +117,7 @@
               <img id="photo-thumbnail" alt="Captured geo-tagged complaint photo preview">
               <div class="photo-preview-meta">
                 <strong id="photo-name">Live geo-tagged photo</strong>
+                <span class="photo-location-name" id="photo-location-name"></span>
                 <span class="photo-geo-meta" id="photo-geo-meta"></span>
                 <div class="photo-preview-actions">
                   <button type="button" class="mini-btn" id="use-gps-location">Use GPS in location</button>
@@ -150,6 +156,6 @@
     render();
   </script>
   <script src="supabase-config.js"></script>
-  <script src="app.js?v=live-camera-geo"></script>
+  <script src="app.js?v=live-camera-geo-2"></script>
 </body>
 </html>

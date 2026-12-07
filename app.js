@@ -12,6 +12,7 @@
   const photoPreview = document.querySelector('#photo-preview');
   const photoThumbnail = document.querySelector('#photo-thumbnail');
   const photoName = document.querySelector('#photo-name');
+  const photoLocationName = document.querySelector('#photo-location-name');
   const photoGeoMeta = document.querySelector('#photo-geo-meta');
   const cameraLauncher = document.querySelector('#camera-launcher');
   const openCameraBtn = document.querySelector('#open-camera');
@@ -38,6 +39,7 @@
   let latestGeo = null;
   let currentFacingMode = 'environment';
   let cameraSessionToken = 0;
+  let geoLookupCache = { key: null, promise: null, name: null };
 
   function formatCoords(lat, lng) {
     const ns = lat >= 0 ? 'N' : 'S';
@@ -263,20 +265,112 @@
     capturedPhoto = null;
     photoPreview.classList.remove('visible');
     photoThumbnail.removeAttribute('src');
+    photoLocationName.textContent = '';
     photoGeoMeta.textContent = '';
   }
 
+  function joinUniqueParts(parts, maxParts = 4) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of parts) {
+      const part = String(raw || '').trim();
+      if (!part) continue;
+      const lower = part.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(part);
+      if (out.length >= maxParts) break;
+    }
+    return out.join(', ');
+  }
+
+  async function fetchJsonWithTimeout(targetUrl, timeoutMs = 3500) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(targetUrl, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' }
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function lookupLocationName(lat, lng) {
+    const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`;
+    const nom = await fetchJsonWithTimeout(nomUrl, 3500);
+    if (nom && nom.address) {
+      const a = nom.address;
+      const place = a.leisure || a.park || a.garden || a.amenity || a.building;
+      const street = a.road || a.pedestrian || a.footway || a.path;
+      const area = a.neighbourhood || a.suburb || a.quarter || a.residential || a.village || a.town;
+      const city = a.city || a.state_district || a.county;
+      const formatted = joinUniqueParts([place, street, area, city, a.state], 4);
+      if (formatted) return formatted;
+    }
+    if (nom && nom.display_name) {
+      const shortName = joinUniqueParts(nom.display_name.split(','), 3);
+      if (shortName) return shortName;
+    }
+
+    const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lng)}&localityLanguage=en`;
+    const bdc = await fetchJsonWithTimeout(bdcUrl, 3500);
+    if (bdc) {
+      const formatted = joinUniqueParts([bdc.locality, bdc.city, bdc.principalSubdivision], 3);
+      if (formatted) return formatted;
+    }
+    return null;
+  }
+
+  function resolveLocationName(lat, lng) {
+    const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+    if (geoLookupCache.key === key && geoLookupCache.promise) {
+      return geoLookupCache.promise;
+    }
+    const promise = lookupLocationName(lat, lng).then(name => {
+      if (geoLookupCache.key === key) {
+        geoLookupCache.name = name;
+      }
+      return name;
+    });
+    geoLookupCache = { key, promise, name: null };
+    return promise;
+  }
+
   function updateGpsHud(position) {
+    const lat = position.coords.latitude;
+    const lng = position.coords.longitude;
+    const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+    const cachedName = geoLookupCache.key === key ? geoLookupCache.name : null;
+
     latestGeo = {
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
+      latitude: lat,
+      longitude: lng,
       accuracy: position.coords.accuracy,
-      altitude: position.coords.altitude
+      altitude: position.coords.altitude,
+      locationName: cachedName
     };
     cameraGpsDot.className = 'gps-dot locked';
     const acc = Number.isFinite(latestGeo.accuracy) ? ` (±${Math.round(latestGeo.accuracy)} m)` : '';
-    cameraGpsText.textContent = `${formatCoords(latestGeo.latitude, latestGeo.longitude)}${acc}`;
+    const coordsText = `${formatCoords(latestGeo.latitude, latestGeo.longitude)}${acc}`;
+    cameraGpsText.textContent = cachedName ? `${cachedName} · ${coordsText}` : coordsText;
     hideCameraStatus();
+
+    resolveLocationName(lat, lng).then(name => {
+      if (!name || !latestGeo) return;
+      const currentKey = `${latestGeo.latitude.toFixed(3)},${latestGeo.longitude.toFixed(3)}`;
+      if (currentKey !== key) return;
+      latestGeo.locationName = name;
+      if (activeStream) {
+        const currentAcc = Number.isFinite(latestGeo.accuracy) ? ` (±${Math.round(latestGeo.accuracy)} m)` : '';
+        cameraGpsText.textContent = `${name} · ${formatCoords(latestGeo.latitude, latestGeo.longitude)}${currentAcc}`;
+      }
+    });
   }
 
   function handleGpsError(error) {
@@ -392,6 +486,24 @@
     }
   }
 
+  function wrapCanvasText(ctx, text, maxWidth) {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const lines = [];
+    let current = words[0];
+    for (let i = 1; i < words.length; i += 1) {
+      const candidate = `${current} ${words[i]}`;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = words[i];
+      }
+    }
+    lines.push(current);
+    return lines;
+  }
+
   async function renderGeoTaggedJpeg(geo, capturedDate) {
     const srcW = cameraVideo.videoWidth;
     const srcH = cameraVideo.videoHeight;
@@ -406,35 +518,67 @@
     const ctx = canvas.getContext('2d');
     ctx.drawImage(cameraVideo, 0, 0, width, height);
 
-    // Burn a crisp live geo-tag watermark along the bottom edge
-    const barHeight = Math.max(54, Math.round(height * 0.12));
-    const padX = Math.max(12, Math.round(width * 0.02));
-    const fontSize = Math.max(11, Math.round(barHeight * 0.27));
-    ctx.fillStyle = 'rgba(15, 29, 21, 0.78)';
-    ctx.fillRect(0, height - barHeight, width, barHeight);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${fontSize}px "DM Sans", system-ui, sans-serif`;
-    ctx.textBaseline = 'middle';
-    const topY = height - barHeight + barHeight * 0.34;
-    const botY = height - barHeight + barHeight * 0.68;
+    // Build non-overlapping wrapped geo-tag watermark lines sized to image width
+    const padX = Math.max(12, Math.round(width * 0.025));
+    const padY = Math.max(10, Math.round(width * 0.018));
+    const maxTextWidth = width - padX * 2;
+    const baseFont = Math.max(11, Math.min(20, Math.round(width * 0.028)));
+    const metaFont = Math.max(10, Math.round(baseFont * 0.88));
+    const headerFont = `700 ${baseFont}px "DM Sans", system-ui, sans-serif`;
+    const locationFont = `700 ${metaFont}px "DM Sans", system-ui, sans-serif`;
+    const gpsFont = `600 ${metaFont}px "DM Sans", system-ui, sans-serif`;
 
     const parkInput = document.querySelector('#park')?.value.trim();
     const headerLeft = parkInput ? `Park Care · ${parkInput.slice(0, 32)}` : 'Park Care · Live Geo-Tagged Photo';
-    ctx.textAlign = 'left';
-    ctx.fillText(headerLeft, padX, topY);
-
-    ctx.textAlign = 'right';
-    ctx.fillText(capturedDate.toLocaleString(), width - padX, topY);
-
-    ctx.fillStyle = '#cde6d2';
-    ctx.font = `600 ${Math.max(10, Math.round(fontSize * 0.9))}px "DM Sans", system-ui, sans-serif`;
+    const localStamp = capturedDate.toLocaleString();
     const acc = Number.isFinite(geo.accuracy) ? ` (±${Math.round(geo.accuracy)} m)` : '';
-    ctx.textAlign = 'left';
-    ctx.fillText(`GPS: ${formatCoords(geo.latitude, geo.longitude)}${acc}`, padX, botY);
+    const gpsLineText = `GPS: ${formatCoords(geo.latitude, geo.longitude)}${acc} · UTC ${capturedDate.toISOString().replace('T', ' ').slice(0, 19)}Z`;
 
-    ctx.textAlign = 'right';
-    ctx.fillText(`UTC ${capturedDate.toISOString().replace('T', ' ').slice(0, 19)}Z`, width - padX, botY);
+    const rows = [];
+    ctx.font = headerFont;
+    const leftWidth = ctx.measureText(headerLeft).width;
+    const rightWidth = ctx.measureText(localStamp).width;
+    if (leftWidth + rightWidth + padX <= maxTextWidth) {
+      rows.push({ font: headerFont, color: '#ffffff', left: headerLeft, right: localStamp, size: baseFont });
+    } else {
+      for (const line of wrapCanvasText(ctx, headerLeft, maxTextWidth)) {
+        rows.push({ font: headerFont, color: '#ffffff', left: line, size: baseFont });
+      }
+      rows.push({ font: gpsFont, color: '#dce8de', left: localStamp, size: metaFont });
+    }
+
+    if (geo.locationName) {
+      ctx.font = locationFont;
+      for (const line of wrapCanvasText(ctx, `Location: ${geo.locationName}`, maxTextWidth)) {
+        rows.push({ font: locationFont, color: '#e6f6e8', left: line, size: metaFont });
+      }
+    }
+
+    ctx.font = gpsFont;
+    for (const line of wrapCanvasText(ctx, gpsLineText, maxTextWidth)) {
+      rows.push({ font: gpsFont, color: '#bdd9c2', left: line, size: metaFont });
+    }
+
+    const lineGap = Math.max(4, Math.round(baseFont * 0.35));
+    const totalTextHeight = rows.reduce((sum, r) => sum + r.size, 0) + Math.max(0, rows.length - 1) * lineGap;
+    const barHeight = padY * 2 + totalTextHeight;
+
+    ctx.fillStyle = 'rgba(15, 29, 21, 0.82)';
+    ctx.fillRect(0, height - barHeight, width, barHeight);
+
+    ctx.textBaseline = 'top';
+    let cursorY = height - barHeight + padY;
+    for (const row of rows) {
+      ctx.font = row.font;
+      ctx.fillStyle = row.color;
+      ctx.textAlign = 'left';
+      ctx.fillText(row.left, padX, cursorY);
+      if (row.right) {
+        ctx.textAlign = 'right';
+        ctx.fillText(row.right, width - padX, cursorY);
+      }
+      cursorY += row.size + lineGap;
+    }
 
     const toJpegBlob = quality => new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
     let blob = await toJpegBlob(0.88);
@@ -487,10 +631,17 @@
       }
     }
 
-    capturePhotoBtn.textContent = 'Tagging photo…';
+    capturePhotoBtn.textContent = 'Resolving location…';
     try {
+      let resolvedName = latestGeo.locationName;
+      if (!resolvedName) {
+        resolvedName = await resolveLocationName(latestGeo.latitude, latestGeo.longitude);
+        if (resolvedName) latestGeo.locationName = resolvedName;
+      }
+
+      capturePhotoBtn.textContent = 'Tagging photo…';
       const capturedDate = new Date();
-      const geoSnapshot = { ...latestGeo, capturedAt: capturedDate.toISOString() };
+      const geoSnapshot = { ...latestGeo, locationName: resolvedName || null, capturedAt: capturedDate.toISOString() };
       const file = await renderGeoTaggedJpeg(geoSnapshot, capturedDate);
       if (file.size > 5 * 1024 * 1024) {
         showCameraStatus('Captured image exceeded 5 MB. Please try capturing again.');
@@ -504,9 +655,15 @@
 
       photoThumbnail.src = previewUrl;
       photoName.textContent = `Live geo-tagged photo (${Math.round(file.size / 1024)} KB)`;
+      photoLocationName.textContent = geoSnapshot.locationName || 'Location name unavailable (GPS coordinates saved)';
       const acc = Number.isFinite(geoSnapshot.accuracy) ? ` · ±${Math.round(geoSnapshot.accuracy)} m` : '';
       photoGeoMeta.textContent = `${formatCoords(geoSnapshot.latitude, geoSnapshot.longitude)}${acc} · ${capturedDate.toLocaleString()}`;
       photoPreview.classList.add('visible');
+
+      const locationInput = document.querySelector('#location');
+      if (locationInput && !locationInput.value.trim() && geoSnapshot.locationName) {
+        locationInput.value = geoSnapshot.locationName;
+      }
 
       stopLiveCamera();
       hideCameraStatus();
@@ -522,9 +679,11 @@
     if (!capturedPhoto) return;
     const locationInput = document.querySelector('#location');
     const coords = `${capturedPhoto.geo.latitude.toFixed(6)}, ${capturedPhoto.geo.longitude.toFixed(6)}`;
+    const name = capturedPhoto.geo.locationName;
+    const label = name ? `${name} (${coords})` : coords;
     const existing = locationInput.value.trim();
-    if (!existing) {
-      locationInput.value = coords;
+    if (!existing || existing === name) {
+      locationInput.value = label;
     } else if (!existing.includes(coords)) {
       locationInput.value = `${existing} (${coords})`;
     }
