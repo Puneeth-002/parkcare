@@ -1067,7 +1067,7 @@
         await client.storage.from('complaint-photos').remove([path]);
         const msg = isMissingResolvedPhotoError(error)
           ? 'Database column missing. Run the updated supabase-setup.sql in Supabase SQL Editor to enable completion photos.'
-          : 'The completion photo could not be attached. Please try again.';
+          : `The completion photo could not be attached: ${error.message || 'Please try again.'}`;
         window.alert(msg);
         if (label) label.classList.remove('disabled');
         if (labelText) labelText.textContent = prevText;
@@ -1098,7 +1098,8 @@
 
     const { data, error } = await client.from('complaints').delete().eq('id', reportId).select('id');
     if (error || !data || !data.length) {
-      window.alert('Could not delete the issue. Make sure you have run the updated supabase-setup.sql in Supabase SQL Editor to allow admin deletes.');
+      const detail = error ? `${error.code ? `[${error.code}] ` : ''}${error.message}` : 'RLS policy blocked deletion.';
+      window.alert(`Could not delete the issue (${detail}). Run the updated supabase-setup.sql in Supabase SQL Editor to allow admin deletes.`);
       deleteBtn.disabled = false;
       deleteBtn.textContent = prevLabel;
       return;
