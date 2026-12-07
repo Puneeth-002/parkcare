@@ -690,9 +690,45 @@
 
         citizenCamera.stop();
         citizenCamera.hideStatus();
+        updateFormPriorityAlert();
       }
     }
   );
+
+  function updateFormPriorityAlert() {
+    const alertEl = document.querySelector('#form-priority-alert');
+    if (!alertEl || !window.parkCarePriority) return;
+    const draft = {
+      title: document.querySelector('#title')?.value.trim() || '',
+      park: document.querySelector('#park')?.value.trim() || '',
+      category: document.querySelector('#category')?.value || '',
+      location: document.querySelector('#location')?.value.trim() || '',
+      description: document.querySelector('#description')?.value.trim() || '',
+      latitude: capturedPhoto?.geo?.latitude,
+      longitude: capturedPhoto?.geo?.longitude
+    };
+    if (!draft.park && !draft.title && !Number.isFinite(draft.latitude)) {
+      alertEl.hidden = true;
+      alertEl.textContent = '';
+      return;
+    }
+    const { matches, sameParkCount, reasons } = window.parkCarePriority.findMatches(draft, reports);
+    if (!matches.length && sameParkCount < 2) {
+      alertEl.hidden = true;
+      alertEl.textContent = '';
+      return;
+    }
+    const count = Math.max(matches.length, sameParkCount);
+    const reasonText = reasons.length ? reasons.join(', ') : 'same park';
+    const parkLabel = draft.park || 'this location';
+    alertEl.innerHTML = `<strong>Priority alert (${esc(reasonText)})</strong> ${count} unresolved ${count === 1 ? 'report matches' : 'reports match'} ${esc(parkLabel)}. Submitting will mark this as a priority issue to resolve first.`;
+    alertEl.hidden = false;
+  }
+
+  ['#title', '#park', '#category', '#location', '#description'].forEach(sel => {
+    const fieldEl = document.querySelector(sel);
+    if (fieldEl) fieldEl.addEventListener('input', updateFormPriorityAlert);
+  });
 
   function clearCapturedPhoto() {
     citizenCamera.stop();
@@ -704,6 +740,7 @@
     photoThumbnail.removeAttribute('src');
     photoLocationName.textContent = '';
     photoGeoMeta.textContent = '';
+    updateFormPriorityAlert();
   }
 
   openCameraBtn.addEventListener('click', citizenCamera.start);
@@ -875,8 +912,37 @@
     panel.classList.add('visible');
     document.querySelector('#admin-email-label').textContent = adminSession.user.email || '';
     document.querySelector('#admin-count').textContent = `${reports.length} ${reports.length === 1 ? 'complaint' : 'complaints'}`;
-    document.querySelector('#admin-list').innerHTML = reports.length ? (await Promise.all(reports.map(async r => {
+
+    const { byItem, alerts } = window.parkCarePriority ? window.parkCarePriority.analyze(reports) : { byItem: new Map(), alerts: [] };
+    const adminAlertBox = document.querySelector('#admin-priority-alert');
+    if (adminAlertBox) {
+      if (alerts.length) {
+        adminAlertBox.innerHTML = `<strong>Priority alert — solve these issues first (${alerts.length})</strong><ul>${alerts.map(a => `<li>${esc(a.summary)}</li>`).join('')}</ul>`;
+        adminAlertBox.hidden = false;
+      } else {
+        adminAlertBox.hidden = true;
+        adminAlertBox.innerHTML = '';
+      }
+    }
+
+    const orderedReports = [...reports].sort((a, b) => {
+      const ra = a.status === 'Resolved' ? 2 : byItem.get(a)?.isPriority ? 0 : 1;
+      const rb = b.status === 'Resolved' ? 2 : byItem.get(b)?.isPriority ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      if (ra === 0) {
+        const sa = byItem.get(a)?.score || 0;
+        const sb = byItem.get(b)?.score || 0;
+        if (sa !== sb) return sb - sa;
+      }
+      return 0;
+    });
+
+    document.querySelector('#admin-list').innerHTML = orderedReports.length ? (await Promise.all(orderedReports.map(async r => {
       const contact = Array.isArray(r.complaint_contacts) ? r.complaint_contacts[0] : r.complaint_contacts;
+      const pInfo = byItem.get(r);
+      const priorityBadge = pInfo && r.status !== 'Resolved'
+        ? `<span class="priority-badge">Priority · Solve first (${pInfo.count} reports · ${esc(pInfo.reasons.join(', '))})</span>`
+        : '';
       const photoLinks = [];
       if (r.photo_path) {
         const { data } = await client.storage.from('complaint-photos').createSignedUrl(r.photo_path, 3600);
@@ -890,10 +956,11 @@
       const geoInfo = hasGeo
         ? `<p><a class="admin-geo-link" href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(r.latitude.toFixed(6))}&mlon=${encodeURIComponent(r.longitude.toFixed(6))}#map=17/${encodeURIComponent(r.latitude.toFixed(6))}/${encodeURIComponent(r.longitude.toFixed(6))}" target="_blank" rel="noopener">GPS: ${esc(formatCoords(r.latitude, r.longitude))}</a>${Number.isFinite(r.geo_accuracy) ? ` (±${Math.round(r.geo_accuracy)} m)` : ''}</p>`
         : '';
+      const canDelete = Boolean(r.resolved_photo_path);
       const resolvedTools = r.status === 'Resolved'
-        ? `<div class="admin-resolved-tools"><button type="button" class="admin-upload-btn" data-capture-resolved-for="${esc(r.id)}">${r.resolved_photo_path ? 'Retake geo-tagged completion photo' : 'Capture geo-tagged completion photo'}</button><button type="button" class="admin-delete-btn" data-delete-report-id="${esc(r.id)}">Delete issue</button></div>`
+        ? `<div class="admin-resolved-tools"><button type="button" class="admin-upload-btn" data-capture-resolved-for="${esc(r.id)}">${canDelete ? 'Retake geo-tagged completion photo' : 'Capture geo-tagged completion photo'}</button><button type="button" class="admin-delete-btn" data-delete-report-id="${esc(r.id)}"${canDelete ? '' : ' disabled title="Upload a geo-tagged completion photo first to enable deleting"'}>Delete issue</button>${canDelete ? '' : '<span class="admin-delete-hint">Upload geo-tagged completion photo to unlock delete</span>'}</div>`
         : '';
-      return `<article class="admin-report"><div><strong>${esc(r.title)}</strong><p>${esc(r.park)}${r.location ? ' · ' + esc(r.location) : ''} · ${esc(r.category)} · ${esc(r.date)}</p><p>${esc(r.description)}</p>${geoInfo}<small>Reporter email: ${contact?.email ? esc(contact.email) : 'Not provided'}</small>${photoHtml}${resolvedTools}</div><div class="admin-controls"><label><span class="sr-only">Update status for ${esc(r.title)}</span><select data-report-id="${esc(r.id)}" aria-label="Update status for ${esc(r.title)}"><option ${r.status === 'Open' ? 'selected' : ''}>Open</option><option ${r.status === 'In progress' ? 'selected' : ''}>In progress</option><option ${r.status === 'Resolved' ? 'selected' : ''}>Resolved</option></select></label></div></article>`;
+      return `<article class="admin-report"><div><strong>${esc(r.title)}${priorityBadge}</strong><p>${esc(r.park)}${r.location ? ' · ' + esc(r.location) : ''} · ${esc(r.category)} · ${esc(r.date)}</p><p>${esc(r.description)}</p>${geoInfo}<small>Reporter email: ${contact?.email ? esc(contact.email) : 'Not provided'}</small>${photoHtml}${resolvedTools}</div><div class="admin-controls"><label><span class="sr-only">Update status for ${esc(r.title)}</span><select data-report-id="${esc(r.id)}" aria-label="Update status for ${esc(r.title)}"><option ${r.status === 'Open' ? 'selected' : ''}>Open</option><option ${r.status === 'In progress' ? 'selected' : ''}>In progress</option><option ${r.status === 'Resolved' ? 'selected' : ''}>Resolved</option></select></label></div></article>`;
     }))).join('') : '<div class="empty">No complaints have been submitted yet.</div>';
   }
 
@@ -1054,13 +1121,24 @@
           photoFailed = Boolean(attached.error);
         }
       }
+      const matchInfo = window.parkCarePriority
+        ? window.parkCarePriority.findMatches({ ...basePayload, latitude: geo?.latitude, longitude: geo?.longitude }, reports)
+        : { matches: [], sameParkCount: 0, reasons: [] };
       formElement.reset();
       clearCapturedPhoto();
       await loadReports();
-      const toast = document.querySelector('#toast');
-      toast.textContent = photoFailed ? 'Complaint saved, but the photo could not be uploaded.' : contactFailed ? 'Complaint saved. The update email could not be saved; please contact the parks team directly.' : 'Your complaint was submitted. Thanks for caring for your park!';
-      toast.classList.add('show');
-      setTimeout(() => toast.classList.remove('show'), 4500);
+      const hasPriorityAlert = !photoFailed && !contactFailed && (matchInfo.matches.length > 0 || matchInfo.sameParkCount >= 2);
+      const toastMsg = photoFailed
+        ? 'Complaint saved, but the photo could not be uploaded.'
+        : contactFailed
+          ? 'Complaint saved. The update email could not be saved; please contact the parks team directly.'
+          : hasPriorityAlert
+            ? `Priority alert: Multiple reports match ${basePayload.park} (${matchInfo.reasons.join(', ') || 'same park'}). Prioritized to resolve first!`
+            : 'Your complaint was submitted. Thanks for caring for your park!';
+      showToast(toastMsg);
+      if (hasPriorityAlert) {
+        window.alert(`Priority Alert: Multiple users have reported issues for ${basePayload.park} (${matchInfo.reasons.join(', ') || 'same park'}). This issue has been marked as a Priority Issue to be resolved first.`);
+      }
       document.querySelector('#reports').scrollIntoView({ behavior: 'smooth' });
     }
     button.disabled = false;
@@ -1190,6 +1268,10 @@
     const reportId = deleteBtn.dataset.deleteReportId;
     const target = reports.find(r => r.id === reportId);
     if (!target || target.status !== 'Resolved') return;
+    if (!target.resolved_photo_path) {
+      window.alert('You must capture and upload a live geo-tagged completion photo before deleting this resolved issue.');
+      return;
+    }
     if (!window.confirm(`Delete resolved issue "${target.title}" permanently? This cannot be undone.`)) return;
 
     deleteBtn.disabled = true;

@@ -104,7 +104,12 @@ create policy "Admins can update complaints"
 drop policy if exists "Admins can delete complaints" on public.complaints;
 create policy "Admins can delete complaints"
   on public.complaints for delete to authenticated
-  using ((select public.is_admin()));
+  using (
+    (select public.is_admin())
+    and status = 'Resolved'
+    and resolved_photo_path is not null
+    and char_length(resolved_photo_path) > 0
+  );
 
 drop policy if exists "Visitors can submit contact for a complaint" on public.complaint_contacts;
 create policy "Visitors can submit contact for a complaint"
