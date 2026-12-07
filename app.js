@@ -32,13 +32,7 @@
   const removePhotoBtn = document.querySelector('#remove-photo');
 
   let previewUrl = null;
-  let capturedPhoto = null; // { file, geo: { latitude, longitude, accuracy, altitude, capturedAt } }
-  let activeStream = null;
-  let geoWatchId = null;
-  let clockTimer = null;
-  let latestGeo = null;
-  let currentFacingMode = 'environment';
-  let cameraSessionToken = 0;
+  let capturedPhoto = null; // { file, geo: { latitude, longitude, accuracy, altitude, locationName, capturedAt } }
   let geoLookupCache = { key: null, promise: null, name: null };
 
   function formatCoords(lat, lng) {
@@ -224,51 +218,6 @@
     return result;
   }
 
-  function showCameraStatus(message, { isInfo = false, allowGpsRetry = false } = {}) {
-    cameraStatusText.textContent = message;
-    cameraStatus.classList.toggle('info', isInfo);
-    retryGpsBtn.hidden = !allowGpsRetry;
-    cameraStatus.classList.add('visible');
-  }
-
-  function hideCameraStatus() {
-    cameraStatus.classList.remove('visible', 'info');
-    cameraStatusText.textContent = '';
-    retryGpsBtn.hidden = true;
-  }
-
-  function stopLiveCamera() {
-    cameraSessionToken += 1;
-    if (activeStream) {
-      activeStream.getTracks().forEach(track => track.stop());
-      activeStream = null;
-    }
-    cameraVideo.srcObject = null;
-    if (geoWatchId !== null && 'geolocation' in navigator) {
-      navigator.geolocation.clearWatch(geoWatchId);
-      geoWatchId = null;
-    }
-    if (clockTimer !== null) {
-      clearInterval(clockTimer);
-      clockTimer = null;
-    }
-    cameraStage.classList.remove('visible');
-    capturePhotoBtn.disabled = true;
-    cameraLauncher.hidden = false;
-  }
-
-  function clearCapturedPhoto() {
-    stopLiveCamera();
-    hideCameraStatus();
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = null;
-    capturedPhoto = null;
-    photoPreview.classList.remove('visible');
-    photoThumbnail.removeAttribute('src');
-    photoLocationName.textContent = '';
-    photoGeoMeta.textContent = '';
-  }
-
   function joinUniqueParts(parts, maxParts = 4) {
     const seen = new Set();
     const out = [];
@@ -342,71 +291,6 @@
     return promise;
   }
 
-  function updateGpsHud(position) {
-    const lat = position.coords.latitude;
-    const lng = position.coords.longitude;
-    const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
-    const cachedName = geoLookupCache.key === key ? geoLookupCache.name : null;
-
-    latestGeo = {
-      latitude: lat,
-      longitude: lng,
-      accuracy: position.coords.accuracy,
-      altitude: position.coords.altitude,
-      locationName: cachedName
-    };
-    cameraGpsDot.className = 'gps-dot locked';
-    const acc = Number.isFinite(latestGeo.accuracy) ? ` (±${Math.round(latestGeo.accuracy)} m)` : '';
-    const coordsText = `${formatCoords(latestGeo.latitude, latestGeo.longitude)}${acc}`;
-    cameraGpsText.textContent = cachedName ? `${cachedName} · ${coordsText}` : coordsText;
-    hideCameraStatus();
-
-    resolveLocationName(lat, lng).then(name => {
-      if (!name || !latestGeo) return;
-      const currentKey = `${latestGeo.latitude.toFixed(3)},${latestGeo.longitude.toFixed(3)}`;
-      if (currentKey !== key) return;
-      latestGeo.locationName = name;
-      if (activeStream) {
-        const currentAcc = Number.isFinite(latestGeo.accuracy) ? ` (±${Math.round(latestGeo.accuracy)} m)` : '';
-        cameraGpsText.textContent = `${name} · ${formatCoords(latestGeo.latitude, latestGeo.longitude)}${currentAcc}`;
-      }
-    });
-  }
-
-  function handleGpsError(error) {
-    cameraGpsDot.className = 'gps-dot error';
-    if (error && error.code === 1) {
-      cameraGpsText.textContent = 'Location access denied';
-      showCameraStatus('Location permission is needed to geo-tag your live photo. Allow location access in your browser, then tap Retry GPS.', { allowGpsRetry: true });
-    } else if (error && error.code === 3) {
-      cameraGpsText.textContent = 'GPS timed out';
-      showCameraStatus('Could not get a GPS fix in time. Move to an open area or tap Retry GPS.', { allowGpsRetry: true });
-    } else {
-      cameraGpsText.textContent = 'GPS unavailable';
-      showCameraStatus('Your device location is currently unavailable. Enable location services and tap Retry GPS.', { allowGpsRetry: true });
-    }
-  }
-
-  function startGpsWatch() {
-    if (!('geolocation' in navigator)) {
-      cameraGpsDot.className = 'gps-dot error';
-      cameraGpsText.textContent = 'GPS unsupported';
-      showCameraStatus('This browser does not support geolocation, so live geo-tagged photos cannot be captured here.');
-      return;
-    }
-    if (geoWatchId !== null) {
-      navigator.geolocation.clearWatch(geoWatchId);
-    }
-    latestGeo = null;
-    cameraGpsDot.className = 'gps-dot';
-    cameraGpsText.textContent = 'Acquiring live GPS…';
-    geoWatchId = navigator.geolocation.watchPosition(updateGpsHud, handleGpsError, {
-      enableHighAccuracy: true,
-      timeout: 15000,
-      maximumAge: 0
-    });
-  }
-
   function getSingleGpsFix() {
     return new Promise((resolve, reject) => {
       if (!('geolocation' in navigator)) {
@@ -419,71 +303,6 @@
         maximumAge: 0
       });
     });
-  }
-
-  async function startLiveCamera() {
-    hideCameraStatus();
-    if (!window.isSecureContext) {
-      showCameraStatus('Live camera and GPS require HTTPS (or localhost).');
-      return;
-    }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showCameraStatus('This browser does not support live camera access.');
-      return;
-    }
-    stopLiveCamera();
-    const sessionToken = cameraSessionToken;
-    cameraLauncher.hidden = true;
-    cameraStage.classList.add('visible');
-    capturePhotoBtn.disabled = true;
-
-    const updateClock = () => {
-      cameraTimeText.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    };
-    updateClock();
-    clockTimer = setInterval(updateClock, 1000);
-    startGpsWatch();
-
-    try {
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false
-        });
-      } catch {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      }
-      if (sessionToken !== cameraSessionToken) {
-        stream.getTracks().forEach(track => track.stop());
-        return;
-      }
-      activeStream = stream;
-      cameraVideo.srcObject = stream;
-      await cameraVideo.play();
-      if (cameraVideo.readyState < 1 || !cameraVideo.videoWidth) {
-        await new Promise(resolve => {
-          cameraVideo.addEventListener('loadedmetadata', resolve, { once: true });
-          setTimeout(resolve, 1500);
-        });
-      }
-      if (sessionToken !== cameraSessionToken) return;
-      capturePhotoBtn.disabled = false;
-
-      if (navigator.mediaDevices.enumerateDevices) {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        if (sessionToken !== cameraSessionToken) return;
-        const videoInputs = devices.filter(d => d.kind === 'videoinput');
-        switchCameraBtn.hidden = videoInputs.length < 2;
-      }
-    } catch (error) {
-      if (sessionToken !== cameraSessionToken) return;
-      stopLiveCamera();
-      const denied = error && (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError');
-      showCameraStatus(denied
-        ? 'Camera permission was denied. Allow camera access in your browser settings and try again.'
-        : 'Could not start the camera. Make sure a camera is connected and not in use by another app.');
-    }
   }
 
   function wrapCanvasText(ctx, text, maxWidth) {
@@ -504,9 +323,9 @@
     return lines;
   }
 
-  async function renderGeoTaggedJpeg(geo, capturedDate) {
-    const srcW = cameraVideo.videoWidth;
-    const srcH = cameraVideo.videoHeight;
+  async function renderGeoTaggedJpegFromVideo(videoEl, geo, capturedDate, headerLeft) {
+    const srcW = videoEl.videoWidth;
+    const srcH = videoEl.videoHeight;
     const maxDim = 1600;
     const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
     const width = Math.max(1, Math.round(srcW * scale));
@@ -516,9 +335,8 @@
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(cameraVideo, 0, 0, width, height);
+    ctx.drawImage(videoEl, 0, 0, width, height);
 
-    // Build non-overlapping wrapped geo-tag watermark lines sized to image width
     const padX = Math.max(12, Math.round(width * 0.025));
     const padY = Math.max(10, Math.round(width * 0.018));
     const maxTextWidth = width - padX * 2;
@@ -528,8 +346,6 @@
     const locationFont = `700 ${metaFont}px "DM Sans", system-ui, sans-serif`;
     const gpsFont = `600 ${metaFont}px "DM Sans", system-ui, sans-serif`;
 
-    const parkInput = document.querySelector('#park')?.value.trim();
-    const headerLeft = parkInput ? `Park Care · ${parkInput.slice(0, 32)}` : 'Park Care · Live Geo-Tagged Photo';
     const localStamp = capturedDate.toLocaleString();
     const acc = Number.isFinite(geo.accuracy) ? ` (±${Math.round(geo.accuracy)} m)` : '';
     const gpsLineText = `GPS: ${formatCoords(geo.latitude, geo.longitude)}${acc} · UTC ${capturedDate.toISOString().replace('T', ' ').slice(0, 19)}Z`;
@@ -602,78 +418,295 @@
     });
   }
 
-  openCameraBtn.addEventListener('click', startLiveCamera);
-  closeCameraBtn.addEventListener('click', () => {
-    stopLiveCamera();
-    hideCameraStatus();
-  });
-  switchCameraBtn.addEventListener('click', () => {
-    currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
-    startLiveCamera();
-  });
-  retryGpsBtn.addEventListener('click', startGpsWatch);
+  function createLiveGeoCameraController(el, { getHeaderLabel, onBeforeOpen, onAfterStop, onCaptured }) {
+    let activeStream = null;
+    let geoWatchId = null;
+    let clockTimer = null;
+    let latestGeo = null;
+    let currentFacingMode = 'environment';
+    let sessionToken = 0;
 
-  capturePhotoBtn.addEventListener('click', async () => {
-    if (!activeStream || cameraVideo.readyState < 2 || !cameraVideo.videoWidth) return;
-    capturePhotoBtn.disabled = true;
-    const prevLabel = capturePhotoBtn.textContent;
+    function showStatus(message, { isInfo = false, allowGpsRetry = false } = {}) {
+      el.statusText.textContent = message;
+      el.statusBox.classList.toggle('info', isInfo);
+      el.retryGpsBtn.hidden = !allowGpsRetry;
+      el.statusBox.classList.add('visible');
+    }
 
-    if (!latestGeo) {
-      capturePhotoBtn.textContent = 'Getting live GPS…';
+    function hideStatus() {
+      el.statusBox.classList.remove('visible', 'info');
+      el.statusText.textContent = '';
+      el.retryGpsBtn.hidden = true;
+    }
+
+    function stop() {
+      sessionToken += 1;
+      if (activeStream) {
+        activeStream.getTracks().forEach(track => track.stop());
+        activeStream = null;
+      }
+      el.video.srcObject = null;
+      if (geoWatchId !== null && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(geoWatchId);
+        geoWatchId = null;
+      }
+      if (clockTimer !== null) {
+        clearInterval(clockTimer);
+        clockTimer = null;
+      }
+      el.stage.classList.remove('visible');
+      el.captureBtn.disabled = true;
+      if (el.launcher) el.launcher.hidden = false;
+      if (onAfterStop) onAfterStop();
+    }
+
+    function updateGpsHud(position) {
+      const lat = position.coords.latitude;
+      const lng = position.coords.longitude;
+      const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+      const cachedName = geoLookupCache.key === key ? geoLookupCache.name : null;
+
+      latestGeo = {
+        latitude: lat,
+        longitude: lng,
+        accuracy: position.coords.accuracy,
+        altitude: position.coords.altitude,
+        locationName: cachedName
+      };
+      el.gpsDot.className = 'gps-dot locked';
+      const acc = Number.isFinite(latestGeo.accuracy) ? ` (±${Math.round(latestGeo.accuracy)} m)` : '';
+      const coordsText = `${formatCoords(latestGeo.latitude, latestGeo.longitude)}${acc}`;
+      el.gpsText.textContent = cachedName ? `${cachedName} · ${coordsText}` : coordsText;
+      hideStatus();
+
+      resolveLocationName(lat, lng).then(name => {
+        if (!name || !latestGeo) return;
+        const currentKey = `${latestGeo.latitude.toFixed(3)},${latestGeo.longitude.toFixed(3)}`;
+        if (currentKey !== key) return;
+        latestGeo.locationName = name;
+        if (activeStream) {
+          const currentAcc = Number.isFinite(latestGeo.accuracy) ? ` (±${Math.round(latestGeo.accuracy)} m)` : '';
+          el.gpsText.textContent = `${name} · ${formatCoords(latestGeo.latitude, latestGeo.longitude)}${currentAcc}`;
+        }
+      });
+    }
+
+    function handleGpsError(error) {
+      el.gpsDot.className = 'gps-dot error';
+      if (error && error.code === 1) {
+        el.gpsText.textContent = 'Location access denied';
+        showStatus('Location permission is needed to geo-tag your live photo. Allow location access in your browser, then tap Retry GPS.', { allowGpsRetry: true });
+      } else if (error && error.code === 3) {
+        el.gpsText.textContent = 'GPS timed out';
+        showStatus('Could not get a GPS fix in time. Move to an open area or tap Retry GPS.', { allowGpsRetry: true });
+      } else {
+        el.gpsText.textContent = 'GPS unavailable';
+        showStatus('Your device location is currently unavailable. Enable location services and tap Retry GPS.', { allowGpsRetry: true });
+      }
+    }
+
+    function startGpsWatch() {
+      if (!('geolocation' in navigator)) {
+        el.gpsDot.className = 'gps-dot error';
+        el.gpsText.textContent = 'GPS unsupported';
+        showStatus('This browser does not support geolocation, so live geo-tagged photos cannot be captured here.');
+        return;
+      }
+      if (geoWatchId !== null) {
+        navigator.geolocation.clearWatch(geoWatchId);
+      }
+      latestGeo = null;
+      el.gpsDot.className = 'gps-dot';
+      el.gpsText.textContent = 'Acquiring live GPS…';
+      geoWatchId = navigator.geolocation.watchPosition(updateGpsHud, handleGpsError, {
+        enableHighAccuracy: true,
+        timeout: 15000,
+        maximumAge: 0
+      });
+    }
+
+    async function start() {
+      hideStatus();
+      if (!window.isSecureContext) {
+        showStatus('Live camera and GPS require HTTPS (or localhost).');
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showStatus('This browser does not support live camera access.');
+        return;
+      }
+      stop();
+      if (onBeforeOpen) onBeforeOpen();
+      const myToken = sessionToken;
+      if (el.launcher) el.launcher.hidden = true;
+      el.stage.classList.add('visible');
+      el.captureBtn.disabled = true;
+
+      const updateClock = () => {
+        el.timeText.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      };
+      updateClock();
+      clockTimer = setInterval(updateClock, 1000);
+      startGpsWatch();
+
       try {
-        const position = await getSingleGpsFix();
-        updateGpsHud(position);
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+        if (myToken !== sessionToken) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        activeStream = stream;
+        el.video.srcObject = stream;
+        await el.video.play();
+        if (el.video.readyState < 1 || !el.video.videoWidth) {
+          await new Promise(resolve => {
+            el.video.addEventListener('loadedmetadata', resolve, { once: true });
+            setTimeout(resolve, 1500);
+          });
+        }
+        if (myToken !== sessionToken) return;
+        el.captureBtn.disabled = false;
+
+        if (navigator.mediaDevices.enumerateDevices) {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          if (myToken !== sessionToken) return;
+          const videoInputs = devices.filter(d => d.kind === 'videoinput');
+          el.switchBtn.hidden = videoInputs.length < 2;
+        }
+      } catch (error) {
+        if (myToken !== sessionToken) return;
+        stop();
+        const denied = error && (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError');
+        showStatus(denied
+          ? 'Camera permission was denied. Allow camera access in your browser settings and try again.'
+          : 'Could not start the camera. Make sure a camera is connected and not in use by another app.');
+      }
+    }
+
+    el.closeBtn.addEventListener('click', () => {
+      stop();
+      hideStatus();
+    });
+    el.switchBtn.addEventListener('click', () => {
+      currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
+      start();
+    });
+    el.retryGpsBtn.addEventListener('click', startGpsWatch);
+
+    el.captureBtn.addEventListener('click', async () => {
+      if (!activeStream || el.video.readyState < 2 || !el.video.videoWidth) return;
+      el.captureBtn.disabled = true;
+      const prevLabel = el.captureBtn.textContent;
+
+      if (!latestGeo) {
+        el.captureBtn.textContent = 'Getting live GPS…';
+        try {
+          const position = await getSingleGpsFix();
+          updateGpsHud(position);
+        } catch (err) {
+          handleGpsError(err);
+          el.captureBtn.textContent = prevLabel;
+          el.captureBtn.disabled = false;
+          return;
+        }
+      }
+
+      el.captureBtn.textContent = 'Resolving location…';
+      try {
+        let resolvedName = latestGeo.locationName;
+        if (!resolvedName) {
+          resolvedName = await resolveLocationName(latestGeo.latitude, latestGeo.longitude);
+          if (resolvedName) latestGeo.locationName = resolvedName;
+        }
+
+        el.captureBtn.textContent = 'Tagging photo…';
+        const capturedDate = new Date();
+        const geoSnapshot = { ...latestGeo, locationName: resolvedName || null, capturedAt: capturedDate.toISOString() };
+        const headerLabel = getHeaderLabel ? getHeaderLabel() : 'Park Care · Live Geo-Tagged Photo';
+        const file = await renderGeoTaggedJpegFromVideo(el.video, geoSnapshot, capturedDate, headerLabel);
+        if (file.size > 5 * 1024 * 1024) {
+          showStatus('Captured image exceeded 5 MB. Please try capturing again.');
+          el.captureBtn.textContent = prevLabel;
+          el.captureBtn.disabled = false;
+          return;
+        }
+
+        await onCaptured({ file, geo: geoSnapshot, capturedDate, setButtonText: t => { el.captureBtn.textContent = t; } });
       } catch (err) {
-        handleGpsError(err);
-        capturePhotoBtn.textContent = prevLabel;
-        capturePhotoBtn.disabled = false;
-        return;
+        showStatus(err && err.message ? err.message : 'Could not capture the photo. Please try again.');
+      } finally {
+        el.captureBtn.textContent = prevLabel;
+        if (activeStream) el.captureBtn.disabled = false;
+      }
+    });
+
+    return { start, stop, showStatus, hideStatus };
+  }
+
+  const citizenCamera = createLiveGeoCameraController(
+    {
+      launcher: cameraLauncher,
+      stage: cameraStage,
+      video: cameraVideo,
+      gpsDot: cameraGpsDot,
+      gpsText: cameraGpsText,
+      timeText: cameraTimeText,
+      captureBtn: capturePhotoBtn,
+      switchBtn: switchCameraBtn,
+      closeBtn: closeCameraBtn,
+      statusBox: cameraStatus,
+      statusText: cameraStatusText,
+      retryGpsBtn
+    },
+    {
+      getHeaderLabel: () => {
+        const parkInput = document.querySelector('#park')?.value.trim();
+        return parkInput ? `Park Care · ${parkInput.slice(0, 32)}` : 'Park Care · Live Geo-Tagged Photo';
+      },
+      onCaptured: ({ file, geo, capturedDate }) => {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = URL.createObjectURL(file);
+        capturedPhoto = { file, geo };
+
+        photoThumbnail.src = previewUrl;
+        photoName.textContent = `Live geo-tagged photo (${Math.round(file.size / 1024)} KB)`;
+        photoLocationName.textContent = geo.locationName || 'Location name unavailable (GPS coordinates saved)';
+        const acc = Number.isFinite(geo.accuracy) ? ` · ±${Math.round(geo.accuracy)} m` : '';
+        photoGeoMeta.textContent = `${formatCoords(geo.latitude, geo.longitude)}${acc} · ${capturedDate.toLocaleString()}`;
+        photoPreview.classList.add('visible');
+
+        const locationInput = document.querySelector('#location');
+        if (locationInput && !locationInput.value.trim() && geo.locationName) {
+          locationInput.value = geo.locationName;
+        }
+
+        citizenCamera.stop();
+        citizenCamera.hideStatus();
       }
     }
+  );
 
-    capturePhotoBtn.textContent = 'Resolving location…';
-    try {
-      let resolvedName = latestGeo.locationName;
-      if (!resolvedName) {
-        resolvedName = await resolveLocationName(latestGeo.latitude, latestGeo.longitude);
-        if (resolvedName) latestGeo.locationName = resolvedName;
-      }
+  function clearCapturedPhoto() {
+    citizenCamera.stop();
+    citizenCamera.hideStatus();
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    capturedPhoto = null;
+    photoPreview.classList.remove('visible');
+    photoThumbnail.removeAttribute('src');
+    photoLocationName.textContent = '';
+    photoGeoMeta.textContent = '';
+  }
 
-      capturePhotoBtn.textContent = 'Tagging photo…';
-      const capturedDate = new Date();
-      const geoSnapshot = { ...latestGeo, locationName: resolvedName || null, capturedAt: capturedDate.toISOString() };
-      const file = await renderGeoTaggedJpeg(geoSnapshot, capturedDate);
-      if (file.size > 5 * 1024 * 1024) {
-        showCameraStatus('Captured image exceeded 5 MB. Please try capturing again.');
-        capturePhotoBtn.textContent = prevLabel;
-        capturePhotoBtn.disabled = false;
-        return;
-      }
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      previewUrl = URL.createObjectURL(file);
-      capturedPhoto = { file, geo: geoSnapshot };
-
-      photoThumbnail.src = previewUrl;
-      photoName.textContent = `Live geo-tagged photo (${Math.round(file.size / 1024)} KB)`;
-      photoLocationName.textContent = geoSnapshot.locationName || 'Location name unavailable (GPS coordinates saved)';
-      const acc = Number.isFinite(geoSnapshot.accuracy) ? ` · ±${Math.round(geoSnapshot.accuracy)} m` : '';
-      photoGeoMeta.textContent = `${formatCoords(geoSnapshot.latitude, geoSnapshot.longitude)}${acc} · ${capturedDate.toLocaleString()}`;
-      photoPreview.classList.add('visible');
-
-      const locationInput = document.querySelector('#location');
-      if (locationInput && !locationInput.value.trim() && geoSnapshot.locationName) {
-        locationInput.value = geoSnapshot.locationName;
-      }
-
-      stopLiveCamera();
-      hideCameraStatus();
-    } catch {
-      showCameraStatus('Could not capture the photo. Please try again.');
-    } finally {
-      capturePhotoBtn.textContent = prevLabel;
-      if (activeStream) capturePhotoBtn.disabled = false;
-    }
-  });
+  openCameraBtn.addEventListener('click', citizenCamera.start);
 
   useGpsLocationBtn.addEventListener('click', () => {
     if (!capturedPhoto) return;
@@ -691,12 +724,14 @@
   });
 
   retakePhotoBtn.addEventListener('click', () => {
-    startLiveCamera();
+    citizenCamera.start();
   });
 
   removePhotoBtn.addEventListener('click', clearCapturedPhoto);
 
-  window.addEventListener('pagehide', stopLiveCamera);
+  window.addEventListener('pagehide', () => {
+    citizenCamera.stop();
+  });
   window.parkCareLiveCamera = {
     getCaptured: () => capturedPhoto,
     clear: clearCapturedPhoto
@@ -736,7 +771,8 @@
   function setAdminSession(session) {
     adminSession = session;
     const signedIn = Boolean(session);
-    if (signedIn) stopLiveCamera();
+    if (signedIn) citizenCamera.stop();
+    else if (adminCameraDialog && adminCameraDialog.open) adminCameraDialog.close();
     adminLogin.hidden = signedIn;
     headerSignOut.hidden = !signedIn;
     issuePanel.hidden = signedIn;
@@ -746,6 +782,7 @@
   }
   let supportsGeoColumns = true;
   let supportsResolvedPhotoColumn = true;
+  let supportsResolvedGeoColumns = true;
   reports = [];
   render();
   updateStats();
@@ -764,6 +801,10 @@
     return isMissingColumnError(error, ['resolved_photo_path']);
   }
 
+  function isMissingResolvedGeoError(error) {
+    return isMissingColumnError(error, ['resolved_latitude', 'resolved_longitude', 'resolved_geo_accuracy', 'resolved_location_name', 'resolved_photo_captured_at']);
+  }
+
   function updateStats() {
     document.querySelector('#stat-total').textContent = reports.length;
     document.querySelector('#stat-resolved').textContent = reports.filter(r => r.status === 'Resolved').length;
@@ -777,15 +818,15 @@
   }
 
   async function loadReports() {
-    async function fetchAll(withGeo, withResolvedPhoto) {
+    async function fetchAll(withGeo, withResolvedPhoto, withResolvedGeo) {
       const rows = [];
       let error = null;
       const cols = ['id', 'title', 'park', 'location', 'category', 'description', 'status', 'created_at'];
       if (withGeo) cols.push('latitude', 'longitude', 'geo_accuracy', 'photo_captured_at');
+      if (withResolvedPhoto) cols.push('resolved_photo_path');
+      if (withResolvedGeo) cols.push('resolved_latitude', 'resolved_longitude', 'resolved_geo_accuracy', 'resolved_location_name', 'resolved_photo_captured_at');
       if (adminSession) {
-        cols.push('photo_path');
-        if (withResolvedPhoto) cols.push('resolved_photo_path');
-        cols.push('complaint_contacts(email)');
+        cols.push('photo_path', 'complaint_contacts(email)');
       }
       const selectCols = cols.join(',');
       for (let offset = 0; ; offset += 1000) {
@@ -798,21 +839,32 @@
       return { rows, error };
     }
 
-    let { rows, error } = await fetchAll(supportsGeoColumns, supportsResolvedPhotoColumn);
+    let { rows, error } = await fetchAll(supportsGeoColumns, supportsResolvedPhotoColumn, supportsResolvedGeoColumns);
+    if (error && supportsResolvedGeoColumns && isMissingResolvedGeoError(error)) {
+      supportsResolvedGeoColumns = false;
+      ({ rows, error } = await fetchAll(supportsGeoColumns, supportsResolvedPhotoColumn, false));
+    }
     if (error && supportsResolvedPhotoColumn && isMissingResolvedPhotoError(error)) {
       supportsResolvedPhotoColumn = false;
-      ({ rows, error } = await fetchAll(supportsGeoColumns, false));
+      ({ rows, error } = await fetchAll(supportsGeoColumns, false, supportsResolvedGeoColumns));
     }
     if (error && supportsGeoColumns && isMissingGeoColumnError(error)) {
       supportsGeoColumns = false;
-      ({ rows, error } = await fetchAll(false, supportsResolvedPhotoColumn));
+      ({ rows, error } = await fetchAll(false, supportsResolvedPhotoColumn, supportsResolvedGeoColumns));
     }
     if (error) {
       document.querySelector('#report-list').innerHTML = '<div class="empty">Could not load shared reports. Check the Supabase setup.</div>';
       document.querySelector('#admin-list').innerHTML = adminSession ? `<div class="admin-error">${esc(error.message)}</div>` : '';
       return;
     }
-    reports = rows.map(row => ({ ...row, date: friendlyDate(row.created_at) }));
+    reports = rows.map(row => {
+      let resolvedPhotoUrl = null;
+      if (row.resolved_photo_path) {
+        const { data } = client.storage.from('resolved-photos').getPublicUrl(row.resolved_photo_path);
+        resolvedPhotoUrl = data?.publicUrl || null;
+      }
+      return { ...row, date: friendlyDate(row.created_at), resolved_photo_url: resolvedPhotoUrl };
+    });
     render();
     updateStats();
     await renderAdmin();
@@ -830,9 +882,8 @@
         const { data } = await client.storage.from('complaint-photos').createSignedUrl(r.photo_path, 3600);
         if (data?.signedUrl) photoLinks.push(`<a href="${esc(data.signedUrl)}" target="_blank" rel="noopener">View live geo-tagged photo</a>`);
       }
-      if (r.resolved_photo_path) {
-        const { data } = await client.storage.from('complaint-photos').createSignedUrl(r.resolved_photo_path, 3600);
-        if (data?.signedUrl) photoLinks.push(`<a href="${esc(data.signedUrl)}" target="_blank" rel="noopener">View completion photo</a>`);
+      if (r.resolved_photo_url) {
+        photoLinks.push(`<a href="${esc(r.resolved_photo_url)}" target="_blank" rel="noopener">View completion photo</a>`);
       }
       const photoHtml = photoLinks.length ? `<div class="admin-photo-links">${photoLinks.join('')}</div>` : '';
       const hasGeo = typeof r.latitude === 'number' && typeof r.longitude === 'number' && Number.isFinite(r.latitude) && Number.isFinite(r.longitude);
@@ -840,7 +891,7 @@
         ? `<p><a class="admin-geo-link" href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(r.latitude.toFixed(6))}&mlon=${encodeURIComponent(r.longitude.toFixed(6))}#map=17/${encodeURIComponent(r.latitude.toFixed(6))}/${encodeURIComponent(r.longitude.toFixed(6))}" target="_blank" rel="noopener">GPS: ${esc(formatCoords(r.latitude, r.longitude))}</a>${Number.isFinite(r.geo_accuracy) ? ` (±${Math.round(r.geo_accuracy)} m)` : ''}</p>`
         : '';
       const resolvedTools = r.status === 'Resolved'
-        ? `<div class="admin-resolved-tools"><label class="admin-upload-btn"><input type="file" accept="image/jpeg,image/png,image/webp" data-resolved-photo-for="${esc(r.id)}" hidden><span class="admin-upload-label">${r.resolved_photo_path ? 'Replace completion photo' : 'Upload completion photo'}</span></label><button type="button" class="admin-delete-btn" data-delete-report-id="${esc(r.id)}">Delete issue</button></div>`
+        ? `<div class="admin-resolved-tools"><button type="button" class="admin-upload-btn" data-capture-resolved-for="${esc(r.id)}">${r.resolved_photo_path ? 'Retake geo-tagged completion photo' : 'Capture geo-tagged completion photo'}</button><button type="button" class="admin-delete-btn" data-delete-report-id="${esc(r.id)}">Delete issue</button></div>`
         : '';
       return `<article class="admin-report"><div><strong>${esc(r.title)}</strong><p>${esc(r.park)}${r.location ? ' · ' + esc(r.location) : ''} · ${esc(r.category)} · ${esc(r.date)}</p><p>${esc(r.description)}</p>${geoInfo}<small>Reporter email: ${contact?.email ? esc(contact.email) : 'Not provided'}</small>${photoHtml}${resolvedTools}</div><div class="admin-controls"><label><span class="sr-only">Update status for ${esc(r.title)}</span><select data-report-id="${esc(r.id)}" aria-label="Update status for ${esc(r.title)}"><option ${r.status === 'Open' ? 'selected' : ''}>Open</option><option ${r.status === 'In progress' ? 'selected' : ''}>In progress</option><option ${r.status === 'Resolved' ? 'selected' : ''}>Resolved</option></select></label></div></article>`;
     }))).join('') : '<div class="empty">No complaints have been submitted yet.</div>';
@@ -1016,75 +1067,124 @@
     button.textContent = 'Submit community report';
   }, true);
 
-  document.querySelector('#admin-list').addEventListener('change', async event => {
-    const select = event.target.closest('select[data-report-id]');
-    if (select && adminSession) {
-      select.disabled = true;
-      const nextStatus = select.value;
-      const { error } = await client.from('complaints').update({ status: nextStatus }).eq('id', select.dataset.reportId);
-      if (error) {
-        window.alert('The status could not be updated. Please try again.');
-        select.disabled = false;
-      } else {
-        await loadReports();
-        showToast(`Status updated to ${nextStatus}.`);
-      }
-      return;
-    }
+  const adminCameraDialog = document.querySelector('#admin-camera-dialog');
+  const adminCameraSubtitle = document.querySelector('#admin-camera-subtitle');
+  let activeResolvedTarget = null;
 
-    const fileInput = event.target.closest('input[data-resolved-photo-for]');
-    if (fileInput && adminSession) {
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
-        fileInput.value = '';
-        window.alert('Choose a JPG, PNG, or WebP image up to 5 MB.');
-        return;
-      }
-      const reportId = fileInput.dataset.resolvedPhotoFor;
-      const label = fileInput.closest('.admin-upload-btn');
-      const labelText = label ? label.querySelector('.admin-upload-label') : null;
-      const existingReport = reports.find(r => r.id === reportId);
-      const prevText = labelText ? labelText.textContent : '';
-      if (label) label.classList.add('disabled');
-      if (labelText) labelText.textContent = 'Uploading…';
-      fileInput.disabled = true;
+  const adminCamera = createLiveGeoCameraController(
+    {
+      stage: document.querySelector('#admin-camera-stage'),
+      video: document.querySelector('#admin-camera-video'),
+      gpsDot: document.querySelector('#admin-camera-gps-dot'),
+      gpsText: document.querySelector('#admin-camera-gps-text'),
+      timeText: document.querySelector('#admin-camera-time-text'),
+      captureBtn: document.querySelector('#admin-capture-photo'),
+      switchBtn: document.querySelector('#admin-switch-camera'),
+      closeBtn: document.querySelector('#admin-close-camera'),
+      statusBox: document.querySelector('#admin-camera-status'),
+      statusText: document.querySelector('#admin-camera-status-text'),
+      retryGpsBtn: document.querySelector('#admin-retry-gps')
+    },
+    {
+      getHeaderLabel: () => {
+        const parkName = activeResolvedTarget?.park?.trim();
+        return parkName ? `Park Care · Resolved · ${parkName.slice(0, 26)}` : 'Park Care · Resolved Geo-Tag';
+      },
+      onCaptured: async ({ file, geo, setButtonText }) => {
+        if (!activeResolvedTarget || !adminSession) return;
+        const target = activeResolvedTarget;
+        setButtonText('Uploading photo…');
 
-      const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.type];
-      const path = `${crypto.randomUUID()}.${extension}`;
-      const uploaded = await client.storage.from('complaint-photos').upload(path, file, { contentType: file.type, upsert: false });
-      if (uploaded.error) {
-        window.alert('Could not upload the completion photo. Please try again.');
-        if (label) label.classList.remove('disabled');
-        if (labelText) labelText.textContent = prevText;
-        fileInput.disabled = false;
-        fileInput.value = '';
-        return;
-      }
+        const path = `${crypto.randomUUID()}.jpg`;
+        const uploaded = await client.storage.from('resolved-photos').upload(path, file, { contentType: 'image/jpeg', upsert: false });
+        if (uploaded.error) {
+          const msg = uploaded.error.message || 'Could not upload the completion photo.';
+          throw new Error(`${msg} Make sure you have run the updated supabase-setup.sql in Supabase SQL Editor.`);
+        }
 
-      const { error } = await client.from('complaints').update({ resolved_photo_path: path }).eq('id', reportId);
-      if (error) {
-        await client.storage.from('complaint-photos').remove([path]);
-        const msg = isMissingResolvedPhotoError(error)
-          ? 'Database column missing. Run the updated supabase-setup.sql in Supabase SQL Editor to enable completion photos.'
-          : `The completion photo could not be attached: ${error.message || 'Please try again.'}`;
-        window.alert(msg);
-        if (label) label.classList.remove('disabled');
-        if (labelText) labelText.textContent = prevText;
-        fileInput.disabled = false;
-        fileInput.value = '';
-      } else {
-        if (existingReport?.resolved_photo_path && existingReport.resolved_photo_path !== path) {
-          await client.storage.from('complaint-photos').remove([existingReport.resolved_photo_path]);
+        const updatePayload = supportsResolvedGeoColumns
+          ? {
+              resolved_photo_path: path,
+              resolved_latitude: geo.latitude,
+              resolved_longitude: geo.longitude,
+              resolved_geo_accuracy: Number.isFinite(geo.accuracy) ? geo.accuracy : null,
+              resolved_location_name: geo.locationName || null,
+              resolved_photo_captured_at: geo.capturedAt
+            }
+          : { resolved_photo_path: path };
+
+        let { error } = await client.from('complaints').update(updatePayload).eq('id', target.id);
+        if (error && supportsResolvedGeoColumns && isMissingResolvedGeoError(error)) {
+          supportsResolvedGeoColumns = false;
+          ({ error } = await client.from('complaints').update({ resolved_photo_path: path }).eq('id', target.id));
+        }
+        if (error) {
+          await client.storage.from('resolved-photos').remove([path]);
+          const msg = isMissingResolvedPhotoError(error)
+            ? 'Database column missing. Run the updated supabase-setup.sql in Supabase SQL Editor.'
+            : (error.message || 'The completion photo could not be saved.');
+          throw new Error(msg);
+        }
+
+        if (target.resolved_photo_path && target.resolved_photo_path !== path) {
+          await client.storage.from('resolved-photos').remove([target.resolved_photo_path]);
+          await client.storage.from('complaint-photos').remove([target.resolved_photo_path]);
         }
         supportsResolvedPhotoColumn = true;
+        adminCamera.stop();
+        adminCameraDialog.close();
+        activeResolvedTarget = null;
         await loadReports();
-        showToast('Completion photo uploaded!');
+        showToast('Geo-tagged completion photo uploaded!');
       }
+    }
+  );
+
+  document.querySelector('#admin-camera-close-x').addEventListener('click', () => {
+    adminCameraDialog.close();
+  });
+  document.querySelector('#admin-close-camera').addEventListener('click', () => {
+    adminCameraDialog.close();
+  });
+  adminCameraDialog.addEventListener('click', event => {
+    if (event.target === adminCameraDialog) adminCameraDialog.close();
+  });
+  adminCameraDialog.addEventListener('close', () => {
+    adminCamera.stop();
+    adminCamera.hideStatus();
+    activeResolvedTarget = null;
+  });
+  window.addEventListener('pagehide', () => {
+    adminCamera.stop();
+  });
+
+  document.querySelector('#admin-list').addEventListener('change', async event => {
+    const select = event.target.closest('select[data-report-id]');
+    if (!select || !adminSession) return;
+    select.disabled = true;
+    const nextStatus = select.value;
+    const { error } = await client.from('complaints').update({ status: nextStatus }).eq('id', select.dataset.reportId);
+    if (error) {
+      window.alert('The status could not be updated. Please try again.');
+      select.disabled = false;
+    } else {
+      await loadReports();
+      showToast(`Status updated to ${nextStatus}.`);
     }
   });
 
   document.querySelector('#admin-list').addEventListener('click', async event => {
+    const captureBtn = event.target.closest('button[data-capture-resolved-for]');
+    if (captureBtn && adminSession) {
+      const target = reports.find(r => r.id === captureBtn.dataset.captureResolvedFor);
+      if (!target || target.status !== 'Resolved') return;
+      activeResolvedTarget = target;
+      adminCameraSubtitle.textContent = `For "${target.title}" (${target.park})`;
+      adminCameraDialog.showModal();
+      adminCamera.start();
+      return;
+    }
+
     const deleteBtn = event.target.closest('button[data-delete-report-id]');
     if (!deleteBtn || !adminSession) return;
     const reportId = deleteBtn.dataset.deleteReportId;
@@ -1105,9 +1205,12 @@
       return;
     }
 
-    const storagePaths = [target.photo_path, target.resolved_photo_path].filter(Boolean);
-    if (storagePaths.length) {
-      await client.storage.from('complaint-photos').remove(storagePaths);
+    if (target.photo_path) {
+      await client.storage.from('complaint-photos').remove([target.photo_path]);
+    }
+    if (target.resolved_photo_path) {
+      await client.storage.from('resolved-photos').remove([target.resolved_photo_path]);
+      await client.storage.from('complaint-photos').remove([target.resolved_photo_path]);
     }
     await loadReports();
     showToast('Resolved issue deleted.');

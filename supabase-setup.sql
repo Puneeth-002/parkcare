@@ -14,6 +14,11 @@ create table if not exists public.complaints (
   longitude double precision,
   geo_accuracy double precision,
   photo_captured_at timestamptz,
+  resolved_latitude double precision,
+  resolved_longitude double precision,
+  resolved_geo_accuracy double precision,
+  resolved_location_name text,
+  resolved_photo_captured_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -23,6 +28,11 @@ alter table public.complaints add column if not exists latitude double precision
 alter table public.complaints add column if not exists longitude double precision;
 alter table public.complaints add column if not exists geo_accuracy double precision;
 alter table public.complaints add column if not exists photo_captured_at timestamptz;
+alter table public.complaints add column if not exists resolved_latitude double precision;
+alter table public.complaints add column if not exists resolved_longitude double precision;
+alter table public.complaints add column if not exists resolved_geo_accuracy double precision;
+alter table public.complaints add column if not exists resolved_location_name text;
+alter table public.complaints add column if not exists resolved_photo_captured_at timestamptz;
 
 create table if not exists public.complaint_contacts (
   complaint_id uuid primary key references public.complaints(id) on delete cascade,
@@ -121,3 +131,21 @@ drop policy if exists "Only admins can delete complaint photos" on storage.objec
 create policy "Only admins can delete complaint photos"
   on storage.objects for delete to authenticated
   using (bucket_id = 'complaint-photos' and (select public.is_admin()));
+
+-- Public bucket for admin completion photos so community members can see resolved issues.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('resolved-photos', 'resolved-photos', true, 5242880, array['image/jpeg','image/png','image/webp'])
+on conflict (id) do update set public = true, file_size_limit = 5242880, allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Anyone can view resolved photos" on storage.objects;
+create policy "Anyone can view resolved photos"
+  on storage.objects for select to anon, authenticated
+  using (bucket_id = 'resolved-photos');
+drop policy if exists "Only admins can upload resolved photos" on storage.objects;
+create policy "Only admins can upload resolved photos"
+  on storage.objects for insert to authenticated
+  with check (bucket_id = 'resolved-photos' and (select public.is_admin()) and name ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$');
+drop policy if exists "Only admins can delete resolved photos" on storage.objects;
+create policy "Only admins can delete resolved photos"
+  on storage.objects for delete to authenticated
+  using (bucket_id = 'resolved-photos' and (select public.is_admin()));
