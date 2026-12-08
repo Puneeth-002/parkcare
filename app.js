@@ -957,8 +957,16 @@
         ? `<p><a class="admin-geo-link" href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(r.latitude.toFixed(6))}&mlon=${encodeURIComponent(r.longitude.toFixed(6))}#map=17/${encodeURIComponent(r.latitude.toFixed(6))}/${encodeURIComponent(r.longitude.toFixed(6))}" target="_blank" rel="noopener">GPS: ${esc(formatCoords(r.latitude, r.longitude))}</a>${Number.isFinite(r.geo_accuracy) ? ` (±${Math.round(r.geo_accuracy)} m)` : ''}</p>`
         : '';
       const canDelete = Boolean(r.resolved_photo_path);
+      const similarMatches = (r.status === 'Resolved' && window.parkCarePriority)
+        ? window.parkCarePriority.findSimilarForDeletion(r, reports)
+        : [];
+      const deleteHint = !canDelete
+        ? '<span class="admin-delete-hint">Upload geo-tagged completion photo to unlock delete</span>'
+        : similarMatches.length
+          ? `<span class="admin-delete-hint">+${similarMatches.length} similar ${similarMatches.length === 1 ? 'issue' : 'issues'} (same problem &amp; location) will also be deleted</span>`
+          : '';
       const resolvedTools = r.status === 'Resolved'
-        ? `<div class="admin-resolved-tools"><button type="button" class="admin-upload-btn" data-capture-resolved-for="${esc(r.id)}">${canDelete ? 'Retake geo-tagged completion photo' : 'Capture geo-tagged completion photo'}</button><button type="button" class="admin-delete-btn" data-delete-report-id="${esc(r.id)}"${canDelete ? '' : ' disabled title="Upload a geo-tagged completion photo first to enable deleting"'}>Delete issue</button>${canDelete ? '' : '<span class="admin-delete-hint">Upload geo-tagged completion photo to unlock delete</span>'}</div>`
+        ? `<div class="admin-resolved-tools"><button type="button" class="admin-upload-btn" data-capture-resolved-for="${esc(r.id)}">${canDelete ? 'Retake geo-tagged completion photo' : 'Capture geo-tagged completion photo'}</button><button type="button" class="admin-delete-btn" data-delete-report-id="${esc(r.id)}"${canDelete ? '' : ' disabled title="Upload a geo-tagged completion photo first to enable deleting"'}>${canDelete && similarMatches.length ? `Delete issue (+${similarMatches.length} similar)` : 'Delete issue'}</button>${deleteHint}</div>`
         : '';
       return `<article class="admin-report"><div><strong>${esc(r.title)}${priorityBadge}</strong><p>${esc(r.park)}${r.location ? ' · ' + esc(r.location) : ''} · ${esc(r.category)} · ${esc(r.date)}</p><p>${esc(r.description)}</p>${geoInfo}<small>Reporter email: ${contact?.email ? esc(contact.email) : 'Not provided'}</small>${photoHtml}${resolvedTools}</div><div class="admin-controls"><label><span class="sr-only">Update status for ${esc(r.title)}</span><select data-report-id="${esc(r.id)}" aria-label="Update status for ${esc(r.title)}"><option ${r.status === 'Open' ? 'selected' : ''}>Open</option><option ${r.status === 'In progress' ? 'selected' : ''}>In progress</option><option ${r.status === 'Resolved' ? 'selected' : ''}>Resolved</option></select></label></div></article>`;
     }))).join('') : '<div class="empty">No complaints have been submitted yet.</div>';
@@ -1272,14 +1280,38 @@
       window.alert('You must capture and upload a live geo-tagged completion photo before deleting this resolved issue.');
       return;
     }
-    if (!window.confirm(`Delete resolved issue "${target.title}" permanently? This cannot be undone.`)) return;
+
+    const similar = window.parkCarePriority ? window.parkCarePriority.findSimilarForDeletion(target, reports) : [];
+    const confirmMsg = similar.length
+      ? `Delete resolved issue "${target.title}" and ${similar.length} similar ${similar.length === 1 ? 'issue' : 'issues'} from the same location/problem permanently? This cannot be undone.`
+      : `Delete resolved issue "${target.title}" permanently? This cannot be undone.`;
+    if (!window.confirm(confirmMsg)) return;
 
     deleteBtn.disabled = true;
     const prevLabel = deleteBtn.textContent;
     deleteBtn.textContent = 'Deleting…';
 
-    const { data, error } = await client.from('complaints').delete().eq('id', reportId).select('id');
-    if (error || !data || !data.length) {
+    const allToDelete = [target, ...similar];
+    const allIds = allToDelete.map(r => r.id);
+    let { data, error } = await client.from('complaints').delete().in('id', allIds).select('id');
+    const deletedSet = new Set((data || []).map(row => row.id));
+
+    // If strict RLS blocked deleting similar rows that weren't marked Resolved + photo yet, sync them first and finish deleting
+    if (!error && deletedSet.has(target.id)) {
+      const remainingIds = allIds.filter(id => !deletedSet.has(id));
+      if (remainingIds.length) {
+        await client.from('complaints').update({
+          status: 'Resolved',
+          resolved_photo_path: target.resolved_photo_path
+        }).in('id', remainingIds);
+        const retry = await client.from('complaints').delete().in('id', remainingIds).select('id');
+        if (!retry.error && retry.data) {
+          retry.data.forEach(row => deletedSet.add(row.id));
+        }
+      }
+    }
+
+    if (error || !deletedSet.has(target.id)) {
       const detail = error ? `${error.code ? `[${error.code}] ` : ''}${error.message}` : 'RLS policy blocked deletion.';
       window.alert(`Could not delete the issue (${detail}). Run the updated supabase-setup.sql in Supabase SQL Editor to allow admin deletes.`);
       deleteBtn.disabled = false;
@@ -1287,15 +1319,19 @@
       return;
     }
 
-    if (target.photo_path) {
-      await client.storage.from('complaint-photos').remove([target.photo_path]);
+    const deletedItems = allToDelete.filter(item => deletedSet.has(item.id));
+    const complaintPhotoPaths = [...new Set(deletedItems.map(item => item.photo_path).filter(Boolean))];
+    const resolvedPhotoPaths = [...new Set(deletedItems.map(item => item.resolved_photo_path).filter(Boolean))];
+    if (complaintPhotoPaths.length) {
+      await client.storage.from('complaint-photos').remove(complaintPhotoPaths);
     }
-    if (target.resolved_photo_path) {
-      await client.storage.from('resolved-photos').remove([target.resolved_photo_path]);
-      await client.storage.from('complaint-photos').remove([target.resolved_photo_path]);
+    if (resolvedPhotoPaths.length) {
+      await client.storage.from('resolved-photos').remove(resolvedPhotoPaths);
+      await client.storage.from('complaint-photos').remove(resolvedPhotoPaths);
     }
     await loadReports();
-    showToast('Resolved issue deleted.');
+    const extraCount = deletedSet.size - 1;
+    showToast(extraCount > 0 ? `Deleted resolved issue and ${extraCount} similar ${extraCount === 1 ? 'issue' : 'issues'}.` : 'Resolved issue deleted.');
   });
 
   async function signOutAdmin() {

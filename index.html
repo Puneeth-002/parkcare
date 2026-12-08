@@ -285,7 +285,31 @@
         if(dPark&&sameParkCount>=2)reasons.add('many issues in same park');
         return {matches,sameParkCount,reasons:[...reasons]};
       }
-      return {analyze,findMatches};
+      function findSimilarForDeletion(target,list){
+        if(!target)return [];
+        const tt=tokenize(target);
+        const tPark=norm(target.park);
+        const tLoc=norm(target.location);
+        const tTitle=norm(target.title);
+        return list.filter(other=>{
+          if(!other||other===target||(target.id&&other.id===target.id))return false;
+          const oPark=norm(other.park);
+          const oLoc=norm(other.location);
+          const oTitle=norm(other.title);
+          const samePark=Boolean(tPark&&tPark===oPark);
+          const closeGps=hasGeo(target)&&hasGeo(other)&&distMeters(target,other)<=150;
+          const sameLoc=sameTextLoc(target,other);
+          if(tLoc&&oLoc&&!sameLoc&&!closeGps)return false;
+          const samePlace=closeGps||(samePark&&(sameLoc||(!tLoc&&!oLoc)))||(!tPark&&!oPark&&sameLoc);
+          if(!samePlace)return false;
+          const ot=tokenize(other);
+          const shared=countShared(tt,ot);
+          const sameCat=Boolean(target.category&&target.category===other.category);
+          const sameTitle=Boolean(tTitle&&oTitle&&(tTitle===oTitle||(tTitle.length>=4&&oTitle.includes(tTitle))||(oTitle.length>=4&&tTitle.includes(oTitle))));
+          return sameTitle||shared>=2||(sameCat&&(shared>=1||(!tt.size&&!ot.size)));
+        });
+      }
+      return {analyze,findMatches,findSimilarForDeletion};
     })();
     window.parkCarePriority=priorityHelpers;
     function render(){const query=document.querySelector('#search').value.toLowerCase().trim(),status=document.querySelector('#filter-status').value,category=document.querySelector('#filter-category').value;const {byItem,alerts}=priorityHelpers.analyze(reports);const alertBox=document.querySelector('#public-priority-alert');if(alertBox){if(alerts.length){alertBox.innerHTML=`<strong>Priority alerts (${alerts.length}) — solve first</strong><ul>${alerts.slice(0,4).map(a=>`<li>${esc(a.summary)}</li>`).join('')}</ul>`;alertBox.hidden=false;}else{alertBox.hidden=true;alertBox.innerHTML='';}}const list=reports.filter(r=>(status==='all'||r.status===status)&&(category==='all'||r.category===category)&&(!query||[r.title,r.park,r.location,r.description,r.category].some(x=>(x||'').toLowerCase().includes(query))));list.sort((a,b)=>{const ra=a.status==='Resolved'?2:byItem.get(a)?.isPriority?0:1;const rb=b.status==='Resolved'?2:byItem.get(b)?.isPriority?0:1;if(ra!==rb)return ra-rb;if(ra===0){const sa=byItem.get(a)?.score||0,sb=byItem.get(b)?.score||0;if(sa!==sb)return sb-sa;}return 0;});document.querySelector('#report-count').textContent=`${list.length} ${list.length===1?'report':'reports'}`;document.querySelector('#report-list').innerHTML=list.length?list.map(r=>{const pInfo=byItem.get(r);const priorityBadge=pInfo&&r.status!=='Resolved'?`<span class="priority-badge" title="${esc(pInfo.reasons.join(', '))}">Priority · ${pInfo.count} reports</span>`:'';const hasGeo=typeof r.latitude==='number'&&typeof r.longitude==='number'&&Number.isFinite(r.latitude)&&Number.isFinite(r.longitude);const geoHtml=hasGeo?`<span><a class="report-geo-link" href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(r.latitude.toFixed(6))}&mlon=${encodeURIComponent(r.longitude.toFixed(6))}#map=17/${encodeURIComponent(r.latitude.toFixed(6))}/${encodeURIComponent(r.longitude.toFixed(6))}" target="_blank" rel="noopener">${esc(formatCoord(r.latitude,r.longitude))}</a></span>`:'';const hasResolvedGeo=typeof r.resolved_latitude==='number'&&typeof r.resolved_longitude==='number'&&Number.isFinite(r.resolved_latitude)&&Number.isFinite(r.resolved_longitude);const resolvedGeoLink=hasResolvedGeo?`<a class="report-geo-link" href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(r.resolved_latitude.toFixed(6))}&mlon=${encodeURIComponent(r.resolved_longitude.toFixed(6))}#map=17/${encodeURIComponent(r.resolved_latitude.toFixed(6))}/${encodeURIComponent(r.resolved_longitude.toFixed(6))}" target="_blank" rel="noopener">${esc(formatCoord(r.resolved_latitude,r.resolved_longitude))}</a>`:'';const resolvedHtml=r.resolved_photo_url?`<div class="report-resolved-photo"><a href="${esc(r.resolved_photo_url)}" target="_blank" rel="noopener"><img src="${esc(r.resolved_photo_url)}" alt="Completed issue photo for ${esc(r.title)}" loading="lazy"></a><div class="report-resolved-meta"><strong>Issue resolved · Completion photo</strong>${r.resolved_location_name?`<span>${esc(r.resolved_location_name)}</span>`:''}${resolvedGeoLink}</div></div>`:'';return `<article class="report"><span class="report-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">${iconPaths[r.category]||iconPaths.Facilities}</svg></span><div><h4>${esc(r.title)}${priorityBadge}</h4><p>${esc(r.description)}</p>${resolvedHtml}<div class="report-meta"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2"/></svg>${esc(r.park)}${r.location?' · '+esc(r.location):''}</span>${geoHtml}<span>${esc(r.date)}</span></div></div><span class="status ${r.status==='Open'?'open':r.status==='Resolved'?'resolved':'progress'}">${esc(r.status)}</span></article>`;}).join(''):'<div class="empty">No reports match those filters. Try another search or submit a new report.</div>';const custom=reports.length-seed.length;document.querySelector('#stat-total').textContent=12+custom;document.querySelector('#stat-resolved').textContent=8+reports.filter((r,i)=>i>=seed.length&&r.status==='Resolved').length;document.querySelector('#stat-parks').textContent=6+new Set(reports.slice(seed.length).map(r=>r.park.toLowerCase())).size;}
@@ -295,6 +319,6 @@
     render();
   </script>
   <script src="supabase-config.js?v=2"></script>
-  <script src="app.js?v=priority-and-delete-lock"></script>
+  <script src="app.js?v=auto-delete-similar"></script>
 </body>
 </html>
