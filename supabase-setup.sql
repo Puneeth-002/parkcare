@@ -121,8 +121,19 @@ as $$
     c.category = target.category
     and btrim(regexp_replace(lower(c.park), '[^[:alnum:]]+', ' ', 'g'))
         = btrim(regexp_replace(lower(target.park), '[^[:alnum:]]+', ' ', 'g'))
-    and btrim(regexp_replace(lower(c.location), '[^[:alnum:]]+', ' ', 'g'))
-        = btrim(regexp_replace(lower(target.location), '[^[:alnum:]]+', ' ', 'g'))
+    and case
+      when c.latitude between -90 and 90 and c.longitude between -180 and 180
+       and target.latitude between -90 and 90 and target.longitude between -180 and 180
+      then
+        -- Match the app's existing 150 metre threshold for nearby reports.
+        2 * 6371000 * asin(sqrt(least(1.0,
+          power(sin(radians(c.latitude - target.latitude) / 2), 2)
+          + cos(radians(c.latitude)) * cos(radians(target.latitude))
+            * power(sin(radians(c.longitude - target.longitude) / 2), 2)
+        ))) <= 150
+      else btrim(regexp_replace(lower(c.location), '[^[:alnum:]]+', ' ', 'g'))
+         = btrim(regexp_replace(lower(target.location), '[^[:alnum:]]+', ' ', 'g'))
+    end
     and (
       nullif(btrim(regexp_replace(lower(c.title), '[^[:alnum:]]+', ' ', 'g')), '')
         = btrim(regexp_replace(lower(target.title), '[^[:alnum:]]+', ' ', 'g'))
