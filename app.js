@@ -1249,13 +1249,24 @@
     if (!select || !adminSession) return;
     select.disabled = true;
     const nextStatus = select.value;
-    const { error } = await client.from('complaints').update({ status: nextStatus }).eq('id', select.dataset.reportId);
+    const reportId = select.dataset.reportId;
+    const { data: resolvedCount, error } = nextStatus === 'Resolved'
+      ? await client.rpc('resolve_complaint_group', { target_id: reportId })
+      : await client.from('complaints').update({ status: nextStatus }).eq('id', reportId);
     if (error) {
-      window.alert('The status could not be updated. Please try again.');
+      const message = nextStatus === 'Resolved' && error.code === 'PGRST202'
+        ? 'Run the updated supabase-setup.sql in the Supabase SQL Editor to enable group resolution.'
+        : 'The status could not be updated. Please try again.';
+      window.alert(message);
+      const report = reports.find(r => r.id === reportId);
+      if (report) select.value = report.status;
       select.disabled = false;
     } else {
       await loadReports();
-      showToast(`Status updated to ${nextStatus}.`);
+      select.disabled = false;
+      showToast(resolvedCount > 1
+        ? `${resolvedCount} matching reports marked Resolved.`
+        : `Status updated to ${nextStatus}.`);
     }
   });
 

@@ -111,6 +111,57 @@ create policy "Admins can delete complaints"
     and char_length(resolved_photo_path) > 0
   );
 
+-- Use the same matching rules for resolution and deletion.
+create or replace function public.complaints_match(c public.complaints, target public.complaints)
+returns boolean
+language sql immutable
+set search_path = ''
+as $$
+  select c.id = target.id or (
+    c.category = target.category
+    and btrim(regexp_replace(lower(c.park), '[^[:alnum:]]+', ' ', 'g'))
+        = btrim(regexp_replace(lower(target.park), '[^[:alnum:]]+', ' ', 'g'))
+    and btrim(regexp_replace(lower(c.location), '[^[:alnum:]]+', ' ', 'g'))
+        = btrim(regexp_replace(lower(target.location), '[^[:alnum:]]+', ' ', 'g'))
+    and (
+      nullif(btrim(regexp_replace(lower(c.title), '[^[:alnum:]]+', ' ', 'g')), '')
+        = btrim(regexp_replace(lower(target.title), '[^[:alnum:]]+', ' ', 'g'))
+      or nullif(btrim(regexp_replace(lower(c.description), '[^[:alnum:]]+', ' ', 'g')), '')
+        = btrim(regexp_replace(lower(target.description), '[^[:alnum:]]+', ' ', 'g'))
+    )
+  );
+$$;
+
+create or replace function public.resolve_complaint_group(target_id uuid)
+returns integer
+language plpgsql
+set search_path = ''
+as $$
+declare
+  target public.complaints%rowtype;
+  updated_count integer;
+begin
+  if not public.is_admin() then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  select c.* into target from public.complaints c where c.id = target_id;
+  if not found then
+    raise exception 'Complaint not found';
+  end if;
+
+  update public.complaints c
+  set status = 'Resolved'
+  where c.status <> 'Resolved' and public.complaints_match(c, target);
+
+  get diagnostics updated_count = row_count;
+  return updated_count;
+end;
+$$;
+
+revoke all on function public.resolve_complaint_group(uuid) from public, anon;
+grant execute on function public.resolve_complaint_group(uuid) to authenticated;
+
 drop policy if exists "Visitors can submit contact for a complaint" on public.complaint_contacts;
 create policy "Visitors can submit contact for a complaint"
   on public.complaint_contacts for insert to anon, authenticated with check (true);
